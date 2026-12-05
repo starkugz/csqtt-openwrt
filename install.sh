@@ -3,11 +3,11 @@
 install_csqtt() (
     set -eu
     umask 077
-    base=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/59ff2547de66d060a1cecd206aa2efdf43962f14
+    base=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/578f661c35c780a5f13bd9db71bbf1455315e269
     if [ -f /etc/openwrt_release ]; then
         installer=router/install.sh
         url=$base/$installer
-        sha=54e1d9ce98983d288806d8d672aeaa955f51b1b61823d560039b8d29cba8ded9
+        sha=f1672457f4fdc8feec294e3566667aa793b76a30353b7b9d30646085f9b622ee
         platform=OpenWrt
         case "${1:---menu}" in
             --menu) [ "$#" -eq 0 ] || shift; set -- install --menu "$@" ;;
