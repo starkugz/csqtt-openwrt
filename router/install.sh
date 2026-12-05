@@ -10,8 +10,9 @@ umask 077
 # тянуть LuCI. Хук получает точный набор и либо ставит недостающие пакеты,
 # либо отказывается (код 66) — тогда на устройстве ничего не меняется.
 run_installer() {
+    if [ -n "${CSQTT_RELEASE_TAG:-}" ]; then export CSQTT_RELEASE_TAG; fi
+    if [ -n "${CSQTT_RELEASE_BASE_URL:-}" ]; then export CSQTT_RELEASE_BASE_URL; fi
     PATH="$work/compat:$PATH" CSQTT_RELEASE_OWNER=starkugz CSQTT_RELEASE_REPO=csqtt-openwrt \
-        CSQTT_RELEASE_TAG=v2.5.3 CSQTT_RELEASE_BASE_URL="$base" \
         CSQTT_DEP_HOOK="$work/dep-hook.sh" \
         CSQTT_DEP_STATE="$work/dep-state" \
         CSQTT_DEP_CACHE="$work/apk-cache" \
@@ -138,7 +139,6 @@ cleanup() {
 }
 
 install_router() {
-    base=${CSQTT_RELEASE_BASE_URL:-https://github.com/starkugz/csqtt-openwrt/releases/download/v2.5.3}
     sha=772a8213b6a789b005c60293550d8f528890cedbe342cfe581b30578bac34f48
     assume_yes=0
     for arg in "$@"; do
