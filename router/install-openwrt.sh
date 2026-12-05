@@ -8,8 +8,8 @@
 set -eu
 umask 077
 
-url=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/507322222d200086c547007c3b2cb7822b412b4a/install.sh
-sha=99b1dc5f9d6bc35c4607e53b250daeecc8d4c62c676c5d2fa588022cc75717c6
+url=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/4612bde9858d042e4fec97288c0dbb5488795a4e/install.sh
+sha=8528c27e59e8c3e121a2073f0a8288028f264e1f0ab0dd728353142957ba36a3
 
 usage() {
     cat <<'EOF'
