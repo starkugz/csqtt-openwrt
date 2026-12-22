@@ -18,6 +18,11 @@
 Сервер CSQTT 2.5.3 для Linux/VPS. Настройка серверов, управление подключением
 и обновления в LuCI.
 
+**VK Teams и VK Auto** — выберите основной и резервный источники TURN в панели 3.0.
+При сбоях ядро 2.5.3 может переключиться на резерв и автоматически вернуться к основному источнику.
+
+[Возможности панели и примеры настройки](docs/v2.5/luci.md) · [Обновление и откат](docs/v2.5/update.md)
+
 ## Роутер OpenWrt
 
 Выполните по SSH от root. В меню можно выбрать ядро, панель или комплект.
@@ -47,5 +52,5 @@ curl -fsSL https://raw.githubusercontent.com/starkugz/csqtt-openwrt/main/install
 [Все инструкции](docs/README.md) ·
 [Пакеты APK/IPK](https://github.com/starkugz/csqtt-openwrt/releases/latest)
 
-Ядро — amurcanov. Панель и интеграция OpenWrt — starkugz.
+Ядро — amurcanov.
 [Лицензия](LICENSE) · [Уведомления](NOTICE.md)

@@ -28,7 +28,7 @@ MIPS (`mipsel_24kc`, soft-float) проверен в QEMU Malta при 128 и 25
 overlay на устройствах не измерялись. Поддержка всех моделей роутеров по
 совпадению архитектуры не обещается.
 
-Ядро — amurcanov. Панель и интеграция OpenWrt — starkugz.
+Ядро — amurcanov.
 [Лицензия](../../LICENSE) · [Уведомления](../../NOTICE.md) ·
 [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md).
 
