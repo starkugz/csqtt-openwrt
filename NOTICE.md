@@ -35,8 +35,8 @@ PolyForm Noncommercial License 1.0.0 — полный текст в [`LICENSE`](
   (в основном GPL-2.0 и совместимые). Устанавливаются как системные пакеты
   OpenWrt и не входят в эти исходники.
 - **Rust-компоненты**, статически входящие в поставляемые бинарные файлы,
-  перечислены в [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) — он
-  поставляется вместе с этим файлом. Перечень построен offline по `Cargo.lock`
+  перечислены в [`THIRD-PARTY-NOTICES.md`](https://github.com/starkugz/csqtt-openwrt/releases/download/v2.5.3-panel-3.0/THIRD-PARTY-NOTICES.md) из
+  комплекта выпуска. Перечень построен offline по `Cargo.lock`
   снимка `3d0c2dfb752ed76343dbad1ceea0f4184a60d4bd` для обычных (normal)
   зависимостей `client`, `csqtt` (контроллер) и `csqtt-server`; build- и
   dev-зависимости в поставку не входят и в перечень не включены. Для каждого

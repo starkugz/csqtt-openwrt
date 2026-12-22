@@ -29,7 +29,6 @@ overlay на устройствах не измерялись. Поддержк�
 совпадению архитектуры не обещается.
 
 Ядро — amurcanov.
-[Лицензия](../../LICENSE) · [Уведомления](../../NOTICE.md) ·
-[THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md).
+[Лицензия](../../LICENSE) · [Уведомления](../../NOTICE.md).
 
 [Пакеты и контрольные суммы](MANIFEST.txt) · [Установка](install.md).

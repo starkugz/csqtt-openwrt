@@ -24,8 +24,8 @@
 ## Сторонние компоненты
 
 Rust-компоненты, статически входящие в серверные исполняемые файлы,
-перечислены в [`THIRD-PARTY-NOTICES.md`](../../THIRD-PARTY-NOTICES.md) в корне
-набора: версия, объявленная лицензия, источник и тексты лицензий. Общие
+перечислены в [`THIRD-PARTY-NOTICES.md`](https://github.com/starkugz/csqtt-openwrt/releases/download/v2.5.3-panel-3.0/THIRD-PARTY-NOTICES.md) в составе
+выпуска: версия, объявленная лицензия, источник и тексты лицензий. Общие
 обязательные уведомления и атрибуция — в [`NOTICE.md`](../NOTICE.md) и
 [`LICENSE`](../../LICENSE).
 
