@@ -34,6 +34,21 @@
 wget -T 30 -qO- https://raw.githubusercontent.com/starkugz/csqtt-openwrt/main/install.sh | ash
 ```
 
+Выберите **пункт 1** для установки или обновления панели 3.0 вместе с ядром 2.5.3.
+VK Teams работает на стороне клиента. Если у вас уже есть совместимый сервер CSQTT 2.5.3, для VK Teams его переустанавливать не нужно.
+
+Установить только панель 3.0 при уже установленном ядре:
+
+```sh
+wget -T 30 -qO- https://raw.githubusercontent.com/starkugz/csqtt-openwrt/main/install.sh | ash -s -- 3.0
+```
+
+Обновить ядро и панель без меню с автоматическим подтверждением:
+
+```sh
+wget -T 30 -qO- https://raw.githubusercontent.com/starkugz/csqtt-openwrt/main/install.sh | ash -s -- update --set both --yes
+```
+
 [Инструкция CSQTT 2.5.3](docs/v2.5/README.md) · [Диагностика установки и импорта](docs/v2.5/troubleshooting.md#установка-и-импорт-профиля).
 
 ## Сервер Linux / VPS
