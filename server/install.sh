@@ -13,11 +13,11 @@ case "${1:---menu}" in
     --menu)
         [ "$#" -eq 0 ] || shift
         while :; do
-            printf '\nСервер CSQTT (VPS)\n  1. Установить сервер 2.1.9\n  2. Установить сервер 2.5.3\n  3. Удалить службу с сохранением данных\n  0. Отмена\nВыберите [0–3] ' >&2
+            printf '\nСервер CSQTT (VPS)\n  1. Установить сервер 2.5.3\n  2. Установить сервер 2.1.9 (legacy)\n  3. Удалить службу с сохранением данных\n  0. Отмена\nВыберите [0–3] ' >&2
             read -r choice </dev/tty || die 'Для запуска без терминала укажите версию или uninstall.'
             case "$choice" in
-                1) version=2.1.9; break ;;
-                2) version=2.5.3; break ;;
+                1) version=2.5.3; break ;;
+                2) version=2.1.9; break ;;
                 3) version=uninstall; break ;;
                 0) exit 0 ;;
             esac
@@ -35,13 +35,13 @@ case "$(uname -s):$(uname -m):$version" in
         binary_sha=9740816075518c9d1d09524db0a9abb48a73b554a8dba6963f40b800ce65f9d3 ;;
     Linux:x86_64:2.5.3)
         binary=csqtt-linux-amd64
-        binary_sha=9cc65301ef4c4301a6e6bfa112096579176b27cc0e7dd8a9a0a0e6503ccacd7d ;;
+        binary_sha=3755edd3d7c7da86777ee3e43d9be82f73640e932ef273f0c98186ff7ddc536e ;;
     Linux:aarch64:2.5.3)
         binary=csqtt-linux-arm64
-        binary_sha=599e26477d74e2979632fda09a17dc13256f78d133953f00a8b49b5c2055f88b ;;
+        binary_sha=332097b256c8b6305d7689638b906b83aea82908501cb15e31d724ee275a7bb5 ;;
     Linux:armv7l:2.5.3)
         binary=csqtt-linux-armv7
-        binary_sha=9c2c6ec767572d7acac9d8f8a327684bbf52acaa030e4e8f6fc96a9156ca05a1 ;;
+        binary_sha=150a7161223475d02f0a2e133b6cd3bf2b0a9fb478fc5d654e4b0e14add11c2c ;;
     *) die 'Для выбранной версии и архитектуры нет серверного пакета.' ;;
 esac
 
@@ -70,7 +70,7 @@ if [ -n "$missing" ]; then
     exit 66
 fi
 
-base=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/b7afa632a97e0d79aa7ee581ee4e698c87fd945f/server/v2.5.3
+base=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/4c8b3f57fb755080625c85393f6a44885a096179/server/v2.5.3
 backend=server-install.sh
 backend_sha=7c0fc4e7a6d481c0464c50982ed017c91a0eb16db1e1e9f8ba0b64fb4009eae9
 source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

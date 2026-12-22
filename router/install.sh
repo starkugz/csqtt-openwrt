@@ -4,15 +4,22 @@
 set -eu
 umask 077
 
+# >>> release-pins: generated from openwrt/release-pins.env (do not edit by hand)
+CSQTT_RELEASE_TAG_PIN=v2.5.3-panel-3.0
+CSQTT_INSTALLER_COMMIT_PIN=4c8b3f57fb755080625c85393f6a44885a096179
+CSQTT_INSTALLER_SHA_PIN=602451735f92227ca528f302729a692474a9e8bd45b14571a3a903be67320b28
+CSQTT_INSTALLER_SIZE_PIN=327287
+CSQTT_INSTALLER_URL_PIN=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/4c8b3f57fb755080625c85393f6a44885a096179/router/install-csqtt.sh
+# <<< release-pins
+
 # [058] Короткая установка: скачивает проверенный установщик и вызывает его.
 # Зависимости OpenWrt готовятся не здесь, а хуком из самого установщика: при
 # `--menu` состав известен только после выбора, и «только ядро» не должно
 # тянуть LuCI. Хук получает точный набор и либо ставит недостающие пакеты,
 # либо отказывается (код 66) — тогда на устройстве ничего не меняется.
 run_installer() {
-    if [ -n "${CSQTT_RELEASE_TAG:-}" ]; then export CSQTT_RELEASE_TAG; fi
-    if [ -n "${CSQTT_RELEASE_BASE_URL:-}" ]; then export CSQTT_RELEASE_BASE_URL; fi
     PATH="$work/compat:$PATH" CSQTT_RELEASE_OWNER=starkugz CSQTT_RELEASE_REPO=csqtt-openwrt \
+        CSQTT_RELEASE_TAG="$CSQTT_RELEASE_TAG_PIN" CSQTT_RELEASE_BASE_URL="$base" \
         CSQTT_DEP_HOOK="$work/dep-hook.sh" \
         CSQTT_DEP_STATE="$work/dep-state" \
         CSQTT_DEP_CACHE="$work/apk-cache" \
@@ -139,7 +146,8 @@ cleanup() {
 }
 
 install_router() {
-    sha=772a8213b6a789b005c60293550d8f528890cedbe342cfe581b30578bac34f48
+    base=${CSQTT_RELEASE_BASE_URL:-https://github.com/starkugz/csqtt-openwrt/releases/download/$CSQTT_RELEASE_TAG_PIN}
+    sha=$CSQTT_INSTALLER_SHA_PIN
     assume_yes=0
     for arg in "$@"; do
         case "$arg" in
@@ -151,14 +159,14 @@ install_router() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
-    installer_url="https://raw.githubusercontent.com/starkugz/csqtt-openwrt/e68e57476db365f283a4d268b3055960ca797f68/router/install-csqtt.sh"
-    if ! wget -T 30 -O "$work/install-csqtt.sh" "$installer_url" ||
-       [ ! -s "$work/install-csqtt.sh" ]; then
-        rm -f "$work/install-csqtt.sh"
-        curl -fLsS --connect-timeout 15 --max-time 60 -o "$work/install-csqtt.sh" "$installer_url"
-    fi
-    [ -s "$work/install-csqtt.sh" ] || { printf '%s\n' 'Установщик OpenWrt не скачан или пуст.' >&2; exit 1; }
+    wget -T 30 -O "$work/install-csqtt.sh" "$CSQTT_INSTALLER_URL_PIN"
     printf '%s  %s\n' "$sha" "$work/install-csqtt.sh" | sha256sum -c -
+    _got_size=$(wc -c <"$work/install-csqtt.sh" | tr -d ' ')
+    if [ "$_got_size" != "$CSQTT_INSTALLER_SIZE_PIN" ]; then
+        printf 'Размер установщика не совпал: %s вместо %s\n' \
+            "$_got_size" "$CSQTT_INSTALLER_SIZE_PIN" >&2
+        exit 1
+    fi
 
     if [ "$#" -eq 0 ]; then
         # Интерактивный терминал получает меню состава; конвейер
