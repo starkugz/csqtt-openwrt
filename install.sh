@@ -1,17 +1,20 @@
 #!/bin/sh
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+# >>> release-pins: generated from openwrt/release-pins.env (do not edit by hand)
+base=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/b70a0019eca09ae274d112cf77a642085da5e007
+installer=router/install.sh
+sha=542be47524e05ac006dc7d0d238522ee18ef0a2d59657162d9ad092e6bd4e35d
+# <<< release-pins
+
 install_csqtt() (
     set -eu
     umask 077
-    base=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/578f661c35c780a5f13bd9db71bbf1455315e269
     if [ -f /etc/openwrt_release ]; then
-        installer=router/install.sh
-        url=$base/$installer
-        sha=f1672457f4fdc8feec294e3566667aa793b76a30353b7b9d30646085f9b622ee
         platform=OpenWrt
         case "${1:---menu}" in
             --menu) [ "$#" -eq 0 ] || shift; set -- install --menu "$@" ;;
-            2.5) shift; set -- install --set panel "$@" ;;
+            2.5|3.0) shift; set -- install --set panel "$@" ;;
             --release)
                 [ "$#" -ge 2 ] || { printf 'Укажите выпуск: --release v2.5.3\n' >&2; exit 2; }
                 release=$2
@@ -27,8 +30,7 @@ install_csqtt() (
         esac
     else
         installer=server/install.sh
-        url=https://raw.githubusercontent.com/starkugz/csqtt-openwrt/b398d63aed74ae7a528a2eb2d5e4696383281f06/server/install.sh
-        sha=916ce8b3bf533ddfbb2d9c8bfabc7a4c6647bbbc41fdbadc3aceb6cfa27a7d91
+        sha=d9a68c3ad687d15ce3f9ec1320e75fda2b68392e9d3a885c1bcdfe73151a5e09
         platform=VPS
         [ "$#" -gt 0 ] || set -- --menu
     fi
@@ -39,11 +41,11 @@ install_csqtt() (
     printf 'CSQTT — загрузка установщика %s…
 ' "$platform"
     if command -v wget >/dev/null 2>&1 &&
-       wget -T 30 -qO "$work/installer.sh" "$url" &&
+       wget -T 30 -qO "$work/installer.sh" "$base/$installer" &&
        [ -s "$work/installer.sh" ]; then
         :
     elif command -v curl >/dev/null 2>&1; then
-        curl -fLsS --connect-timeout 15 --max-time 60 -o "$work/installer.sh" "$url"
+        curl -fLsS --connect-timeout 15 --max-time 60 -o "$work/installer.sh" "$base/$installer"
     else
         printf 'Не удалось скачать установщик. Проверьте доступ к GitHub.
 ' >&2
