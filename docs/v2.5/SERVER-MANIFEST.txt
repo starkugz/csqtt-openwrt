@@ -1,13 +1,24 @@
 # CSQTT 2.5.3 server kit
-source-commit: 9a2ccb808494007157e5443676579de8a2b8ec20
-source-dir: server-2.5.3/rust-server (patched chain)
+# Сборка переиспользована без пересборки; provenance: csqtt.server-provenance.json
+source-commit: aa3c21fc4c624ad25f89ee6162001bf9c6f5c8d2
+package: csqtt 2.5.3
 rustc: rustc 1.98.1 (48a229cea 2026-09-01)
 cargo: cargo 1.98.1 (797e8a9bc 2026-08-05)
+zig: 0.15.2
 targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
-linker: musl-cross gcc 11.2.1 (/root/build/*-cross), link-self-contained=no
-date: 2026-11-09T15:37:25+03:00
+build-input-sha256: 1a08ce1e9dda8b220f4d3aff8d37813e9caed0bbb3f9878c05f8f4f8f4ec5e00
 
+# file | bytes | sha256
+csqtt-linux-amd64 | 11273992 | 3755edd3d7c7da86777ee3e43d9be82f73640e932ef273f0c98186ff7ddc536e
+csqtt-linux-arm64 | 9569736 | 332097b256c8b6305d7689638b906b83aea82908501cb15e31d724ee275a7bb5
+csqtt-linux-armv7 | 8981772 | 150a7161223475d02f0a2e133b6cd3bf2b0a9fb478fc5d654e4b0e14add11c2c
+LICENSE | 4841 | 15c9a3f5217bf23e2a9accb23191133b4a3b9bde0382e9496f1fb83cd8992a75
+NOTICE.md | 2611 | f8d70a2b34e9681ed51d8f30401456ab7e4194c67e78769c08b7f912705638cb
+MANIFEST.txt | 794 | 1d9cb8a6e5c450125cb42a15c15856f1c1d688573f5934725a9fb31dd870311b
+csqtt.server-provenance.json | 2162 | 1529fcad01fec0ff1147890cf9ed221f38415c74647ecbb1bfd37228d6112a55
+
+# legacy 2.1.9 (x86-64), сохранён без изменений для существующих клиентов 2.1.9
 legacy-version: 2.1.9
 legacy-asset: csqtt-server-linux-amd64-2.1.9
-legacy-source: https://raw.githubusercontent.com/starkugz/csqtt-openwrt/b7afa632a97e0d79aa7ee581ee4e698c87fd945f/server/v2.5.3/csqtt-server-linux-amd64-2.1.9
+legacy-bytes: 9917072
 legacy-sha256: 9740816075518c9d1d09524db0a9abb48a73b554a8dba6963f40b800ce65f9d3

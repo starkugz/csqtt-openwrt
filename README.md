@@ -14,24 +14,27 @@
 [![Architectures](https://img.shields.io/badge/CPU-AArch64%20%7C%20ARMv7%20%7C%20x86--64%20%7C%20MIPSel-6366f1)](docs/v2.5/install.md#пакеты-openwrt)
 [![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-80a820)](LICENSE)
 
-Туннель CSQTT для OpenWrt с панелью LuCI. Клиентские ядра **2.5.3** и **2.1.9**,
-панель **CSQTT 2.5**. Настройка серверов, управление подключением и обновления в LuCI.
+Туннель CSQTT для OpenWrt с панелью LuCI. Ядро CSQTT 2.5.3. Панель CSQTT 3.0.
+Сервер CSQTT 2.5.3 для Linux/VPS. Настройка серверов, управление подключением
+и обновления в LuCI.
 
 ## Роутер OpenWrt
 
-Выполните по SSH от root. В каждом меню можно выбрать панель, нужное ядро или комплект.
+Выполните по SSH от root. В меню можно выбрать ядро, панель или комплект.
+Сервер на роутер не устанавливается.
 
-**Текущий комплект: панель CSQTT 2.5 и ядра 2.1.9 / 2.5.3.**
+**Текущий комплект: ядро CSQTT 2.5.3 и панель CSQTT 3.0.**
 
 ```sh
 wget -T 30 -qO- https://raw.githubusercontent.com/starkugz/csqtt-openwrt/main/install.sh | ash
 ```
 
-[Инструкция 2.5](docs/v2.5/README.md) · [Диагностика установки и импорта](docs/v2.5/troubleshooting.md#установка-и-импорт-профиля).
+[Инструкция CSQTT 2.5.3](docs/v2.5/README.md) · [Диагностика установки и импорта](docs/v2.5/troubleshooting.md#установка-и-импорт-профиля).
 
 ## Сервер Linux / VPS
 
-Выполните от root на Linux с systemd. Установщик предложит подходящую версию сервера.
+Выполните от root на Linux с systemd. Сервер CSQTT 2.5.3 ставится отдельно
+от клиента; установщик предложит подходящую версию сервера.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/starkugz/csqtt-openwrt/main/install.sh | sh
@@ -44,5 +47,5 @@ curl -fsSL https://raw.githubusercontent.com/starkugz/csqtt-openwrt/main/install
 [Все инструкции](docs/README.md) ·
 [Пакеты APK/IPK](https://github.com/starkugz/csqtt-openwrt/releases/latest)
 
-Исходный проект — amurcanov. Интеграция OpenWrt и панель — starkugz.
+Ядро — amurcanov. Панель и интеграция OpenWrt — starkugz.
 [Лицензия](LICENSE) · [Уведомления](NOTICE.md)

@@ -1,27 +1,17 @@
-# CSQTT v2.5.3 — пакеты OpenWrt
+# CSQTT 2.5.3 — Панель 3.0 — пакеты OpenWrt (внутренние ревизии: ядро 2.5.3-r27, панель 3.0-r8)
+# 14 файлов выпуска; внутренние ревизии пакетов сохранены в метаданных.
 # file | bytes | sha256
-csqtt-core-2.1.9-openwrt-24.10.8-armsr-armv8-aarch64_generic.ipk | 5311096 | af5f8a593b25eb98eba0461dd2a836b2122f0f9203faabf10760013f7fd58901
-csqtt-core-2.1.9-openwrt-24.10.8-mediatek-filogic-aarch64_cortex-a53.ipk | 5311098 | b8d8f12b0f8eef680e378f396bb6727ead6014939b4b8684ceb87cfb6e3a24d0
-csqtt-core-2.1.9-openwrt-24.10.8-ramips-mt7621-mipsel_24kc.ipk | 5546397 | 8d2e967903263254e23180bafe51014101a8171c2d16630cc54e4f6bf24e3343
-csqtt-core-2.1.9-openwrt-24.10.8-sunxi-cortexa7-arm_cortex-a7_neon-vfpv4.ipk | 4900524 | f8a31d163c3d57ca73091b1bf1eff1e91f06d0b10935ab7d3f2ac33662a32a49
-csqtt-core-2.1.9-openwrt-24.10.8-x86-64-x86_64.ipk | 5701935 | a4635a557c396ef9ab97986c6d1dd6de9a9bf935b107549c6c255c0699b70500
-csqtt-core-2.1.9-openwrt-25.12.5-armsr-armv8-aarch64_generic.apk | 5313009 | 68889d420cf0e858f71d4f64fb5c88e6bfc92f26f100907c4cc23e6628ee7899
-csqtt-core-2.1.9-openwrt-25.12.5-mediatek-filogic-aarch64_cortex-a53.apk | 5313014 | 0cbcb7d396a73c1dbea0bef5644634d4392adae213a1d7b9f4bfb14bb3dad1f1
-csqtt-core-2.1.9-openwrt-25.12.5-ramips-mt7621-mipsel_24kc.apk | 5572290 | d98f5134eca3baf6929055fa1d0af25fe925c7c8da76be3c705639bf96231ac0
-csqtt-core-2.1.9-openwrt-25.12.5-sunxi-cortexa7-arm_cortex-a7_neon-vfpv4.apk | 4899759 | 6d3b66fa68265977d79f5da1fd0bbfd79267aaa3afc9b26cb9b1d1f1facf9e8f
-csqtt-core-2.1.9-openwrt-25.12.5-x86-64-x86_64.apk | 5695505 | df661b654284f19fd6a8671c15553e98b9ee7fe9176ee2c504baef8afffe6f2f
-csqtt-core-2.1.9-openwrt-snapshot-mediatek-filogic-aarch64_cortex-a53.apk | 5313140 | 4d6ffbceb7d5d54470a3a9373b2648f89e9692ba1fb7b16936b81a1f82fdca53
-csqtt-core-2.5.3-openwrt-24.10.8-armsr-armv8-aarch64_generic.ipk | 11204791 | 3b5685dbbc36aceef4315c9ae777405500e6c0601e5d25a0e13c28995dbe0214
-csqtt-core-2.5.3-openwrt-24.10.8-mediatek-filogic-aarch64_cortex-a53.ipk | 11204796 | 95ad1b62f40895ca749ed7dccfed61ed8a0ad8dae411fce7756d21ec0b357b2e
-csqtt-core-2.5.3-openwrt-24.10.8-ramips-mt7621-mipsel_24kc.ipk | 10571081 | e40b69b393b0d9a4b8a42e3184d08c7e02da6ca1eeab8cb5815ebdbbf08d022b
-csqtt-core-2.5.3-openwrt-24.10.8-sunxi-cortexa7-arm_cortex-a7_neon-vfpv4.ipk | 10327491 | 14245746cae0158c58d0a9a7ca28d5431eadf169c74ecd35cfd306c867291f62
-csqtt-core-2.5.3-openwrt-24.10.8-x86-64-x86_64.ipk | 11995755 | 45c4afd7a37066855acbe0d46b6d4d55786e55e9b8cd32b51a43519fbbeab1ed
-csqtt-core-2.5.3-openwrt-25.12.5-armsr-armv8-aarch64_generic.apk | 11210172 | 305502a87e5679bb5e5712cea84858a68b88507652a619f266de2543f408c464
-csqtt-core-2.5.3-openwrt-25.12.5-mediatek-filogic-aarch64_cortex-a53.apk | 11210190 | 9fd4b15cc0e348a0e04eedc06678f51f801e1fa2856abd7922d9d6337d63c29e
-csqtt-core-2.5.3-openwrt-25.12.5-ramips-mt7621-mipsel_24kc.apk | 10649136 | bb49cca0b450ddc146101f6dff76871a403ca77f72c7189b0623f0b772211ca7
-csqtt-core-2.5.3-openwrt-25.12.5-sunxi-cortexa7-arm_cortex-a7_neon-vfpv4.apk | 10331340 | 5c08d1dc7601baf5438d370831fa4266c9c40c97696e722c9efb260c2fc2685c
-csqtt-core-2.5.3-openwrt-25.12.5-x86-64-x86_64.apk | 11984566 | 7648266f094287a4f00a547916f7b3bf5b0ad59ba7f640b5be4a2f30a94066c7
-csqtt-core-2.5.3-openwrt-snapshot-mediatek-filogic-aarch64_cortex-a53.apk | 11210506 | d3deec978eceadadb4d8ee4f51cfeb924b5584b8fa52f4312fa0b1f1ec01f320
-luci-app-csqtt-2.5-openwrt-24.10.8-all.ipk | 218670 | f3f681b97e09fc4c563c1e088797fa89f77b4865d390350d245004d818bcb372
-luci-app-csqtt-2.5-openwrt-25.12.5-all.apk | 217568 | 54882d7b7c1c0e3b473743bb27a0ec088b8961c8071a7ef95f34b3685457d9c6
-luci-app-csqtt-2.5-openwrt-snapshot-all.apk | 217568 | 54882d7b7c1c0e3b473743bb27a0ec088b8961c8071a7ef95f34b3685457d9c6
+csqtt-core-2.5.3-openwrt-24.10.8-armsr-armv8-aarch64_generic.ipk | 5051119 | 72bc6c01a81e2bfd96b84ebe57d3ef432989f410d5b0fe64b1337eb56594b769
+csqtt-core-2.5.3-openwrt-24.10.8-mediatek-filogic-aarch64_cortex-a53.ipk | 5051125 | 7241d19f0cb47bc752b21629edb2c761f79496578aef6b5197f514421f6958c2
+csqtt-core-2.5.3-openwrt-24.10.8-ramips-mt7621-mipsel_24kc.ipk | 5445097 | a0fddfe2d11849b233500062974248fefcaf99d1b1b7a22e3f8b948e16158286
+csqtt-core-2.5.3-openwrt-24.10.8-sunxi-cortexa7-arm_cortex-a7_neon-vfpv4.ipk | 4694459 | c9043b8564bf7fdc5f285731ad9d8a95716bcc18558aef7456711e1ca8ad3fb7
+csqtt-core-2.5.3-openwrt-24.10.8-x86-64-x86_64.ipk | 5359441 | a84d1fecfdb0ef8fda7d6626335455adf540a65aab453e16b80bd7784bfa7df5
+csqtt-core-2.5.3-openwrt-25.12.5-armsr-armv8-aarch64_generic.apk | 5052671 | fbdfb6e269a7cbeb5afb56b97953180c66bf464c08915340eada21209ed9fbb6
+csqtt-core-2.5.3-openwrt-25.12.5-mediatek-filogic-aarch64_cortex-a53.apk | 5052584 | 24c4e97941ed6ecc7e8e0818f0113ba4b0104e44a0ff0410fd0cef443bb61673
+csqtt-core-2.5.3-openwrt-25.12.5-ramips-mt7621-mipsel_24kc.apk | 5456137 | 4670c0d0ca3936b3d5b86d96b2f14b0f043d49dc7c1bd1a1fd32cc081f51dbbf
+csqtt-core-2.5.3-openwrt-25.12.5-sunxi-cortexa7-arm_cortex-a7_neon-vfpv4.apk | 4692684 | 3cacff5703a45d62313460f21877152af4d1af3dd7d532900b955e3f2a4afbd3
+csqtt-core-2.5.3-openwrt-25.12.5-x86-64-x86_64.apk | 5352604 | 609658e815695800c6044e31e682854b363ccf30e9adb5c2200647950112a535
+csqtt-core-2.5.3-openwrt-snapshot-mediatek-filogic-aarch64_cortex-a53.apk | 5052823 | d7e59593a49bc52bb04caa863763ea88bc9e89cee07d90c68fa987d335775684
+luci-app-csqtt-3.0-openwrt-24.10.8-all.ipk | 295786 | 46f8af52d584c12c3a96d0d7e3927ada41f6933e31ea30b1b77c65c0f2354182
+luci-app-csqtt-3.0-openwrt-25.12.5-all.apk | 294106 | 69ef5c770f8e08a4cbac82b4d06e2076c47f6fbeaab2faaa5d4d309f026c639c
+luci-app-csqtt-3.0-openwrt-snapshot-all.apk | 294106 | 69ef5c770f8e08a4cbac82b4d06e2076c47f6fbeaab2faaa5d4d309f026c639c

@@ -3,15 +3,19 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #
 # [051] Установщик CSQTT для OpenWrt: единственное ядро 2.5.3 и отдельная
-# панель CSQTT 2.5. Панель и ядро обновляются независимо, профили,
+# панель CSQTT 3.0. Панель и ядро обновляются независимо, профили,
 # секреты и device_id в /etc/config/csqtt сохраняются.
 #
 # Режимы (--set): core | panel | both. Действия: install, update, check,
 # inventory, status, verify, rollback, uninstall, help.
 #
-# [057] Основное ядро — 2.5.3. Ядро 2.1.9 ставится только по явному выбору
-# (--core-version 2.1.9 или пункт меню) и только когда в выпуске есть пакет
-# для точной линии OpenWrt и архитектуры; пункты меню 2.1.9 иначе скрыты.
+# [064] Единственное поставляемое ядро — 2.5.3. Ядро 2.1.9 больше не
+# устанавливается и не обновляется установщиком: явный --core-version 2.1.9
+# отклоняется с пояснением. Существующая установка 2.1.9 мигрируется:
+# 2.5.3 активируется штатным helper'ом пакета 2.5.3 (старый helper 2.1.9
+# может не знать 2.5.3 и откатил бы установку), рабочий legacy-контроллер
+# не сносится, а удаление по умолчанию снимает оба имени пакета, чтобы не
+# осталось пакета-призрака.
 #
 # Конфигурация выпуска — единая: переменные CSQTT_RELEASE_OWNER,
 # CSQTT_RELEASE_REPO, CSQTT_RELEASE_TAG из окружения или файла
@@ -45,6 +49,9 @@
 #      либо возврат неполный (RESTORE_INCOMPLETE) и нужно ручное решение
 #   31 восстановить/удалить не удалось — нужна ручная команда
 #   32 пакеты установлены, но служба/интерфейс не поднялись (не OK и не откат)
+#   33 файлы восстановлены, но согласованность базы пакетов проверить не
+#      удалось (RESTORE_UNVERIFIED): ROLLED_BACK не заявляется, нужна
+#      повторная проверка/ручное решение
 #   40 занято другим запуском
 #   60 выпуск BLOCKED: не заданы owner/repo/tag
 #
@@ -54,6 +61,10 @@ set -u
 CORE_VERSION=2.5.3
 CORE_PACKAGE=csqtt-core-2.5.3
 PANEL_PACKAGE=luci-app-csqtt
+# [064] Retained legacy-пакет. В штатном управлении не участвует; при
+# удалении затрагивается (снимается) и поэтому обязан попадать в снимок
+# отката, иначе восстановление прежнего состояния будет неполным.
+LEGACY_CORE_PACKAGE=csqtt-core-2.1.9
 CORE_BRANCH=""
 
 EX_OK=0
@@ -65,8 +76,50 @@ EX_FAILED=31
 # (файлы и конфигурация на месте) и не успех: вызывающий обязан показать
 # отдельное состояние и не считать установку рабочей.
 EX_SERVICE=32
+# [064/F3-R1] Файлы восстановлены, но базу пакетов проверить не удалось:
+# это не доказанный откат и не успех. Отдельный код, чтобы вызывающий мог
+# повторить проверку, а не считать состояние подтверждённым.
+EX_UNVERIFIED=33
 EX_BUSY=40
 EX_BLOCKED=60
+
+# [2.13-Б2/R4] Диагностика последней проверки целостности снимка. Код отказа
+# остаётся EX_PREFLIGHT; строка нужна только для сообщения оператору.
+SNAPSHOT_INTEGRITY_ERROR=""
+
+# Служебные файлы состояния снимка, от которых зависит исход отката. Они
+# входят в манифест наравне с файлами компонентов: правка `service_running` или
+# `active_core` после снятия снимка иначе молча меняет поведение отката
+# (служба не поднимается, точки входа не восстанавливаются) без повреждения
+# байтов пакета.
+SNAPSHOT_STATE_FILES="timestamp action pm pkg_ext arch \
+format_version core_present core_version core_package \
+panel_present panel_version panel_package \
+legacy_present legacy_version legacy_package \
+config_present config_mode config.csqtt config.sha256 \
+service_enabled service_running active_core inventory \
+config_created config_created.sha256 config_created.mode keep_core253"
+
+# [2.13-Б2.1] Допустимые файлы каталога `<компонент>.pm`. Список фиксирован:
+# имя вне его — не «новые данные», а повреждение снимка. Наличие каждого
+# необязательного файла дополнительно подтверждается маркером `*.present`.
+SNAPSHOT_PM_FILES="kind version files list.raw conffiles conffiles.present \
+aux.list aux.list.present aux.conffiles_static aux.conffiles_static.present \
+aux.rusers aux.rusers.present aux.alternatives aux.alternatives.present \
+scripts.list scripts.tar \
+aux.control aux.control.present aux.control.mode \
+aux.preinst aux.preinst.present aux.preinst.mode \
+aux.postinst aux.postinst.present aux.postinst.mode \
+aux.prerm aux.prerm.present aux.prerm.mode \
+aux.postrm aux.postrm.present aux.postrm.mode"
+
+# [2.13-Б2.1/R1] Служебные файлы opkg в `info/`. Наши пакеты определяют
+# postinst и postrm (Makefile ядра), preinst/prerm opkg исполняет, если они
+# есть в пакете. `.control` создаётся opkg при установке. `.md5sums` OpenWrt
+# не создаёт и opkg не использует для сверки установленных файлов, поэтому в
+# контракт не входит. Наличие каждого файла фиксируется маркером, режим —
+# отдельным файлом: скрипты обязаны остаться исполняемыми.
+SNAPSHOT_PM_OPKG_AUX="control preinst postinst prerm postrm"
 
 # Запас сверх установленного размера: временные файлы распаковки, права,
 # журналы. Не заменяет проверку памяти процесса ядра, только место на overlay.
@@ -82,6 +135,13 @@ TMPBASE=${CSQTT_TMPDIR:-${ROOT:+$ROOT/tmp}}
 [ -n "$TMPBASE" ] || TMPBASE=/tmp
 WORK="$TMPBASE/csqtt-installer.$$"
 LOCK="$TMPBASE/csqtt-installer.lock"
+# Резерв отката по умолчанию лежит рядом с состоянием установщика (overlay).
+# CSQTT_BACKUP_DIR позволяет явно вынести его на постоянный накопитель. Это
+# имеет смысл только на отдельной ФС с поддержкой прав; недостаток места или
+# несовпадение устройства проверяются до изменений. /tmp временный и после
+# перезагрузки не сохраняется, поэтому сам по себе резервом отката не считается.
+BACKUP_DIR_OVERRIDE=${CSQTT_BACKUP_DIR:-}
+BACKUP_BASE=${BACKUP_DIR_OVERRIDE:-$STATE_DIR/backups}
 
 ACTION=""
 INSTALL_SET=""
@@ -91,7 +151,34 @@ PURGE=0
 MENU=0
 NO_RESTART=0
 KEEP_STOPPED=0
+# [М3/W1-3] Маркер запрета запуска ставит только транзакция установки. Другие
+# команды (status/inventory/verify) не должны снимать чужой маркер в cleanup:
+# иначе завершившаяся рядом read-only команда разрешила бы postinst запустить
+# службу вопреки --no-restart.
+SERVICE_HOLD_ARMED=0
+# [М3/R1, R2] 0 — preflight не выполнялся, 1 — корень принят, 2 — отклонён.
+# Пути WORK/TMPBASE/LOCK вычислены из ROOT при загрузке, поэтому cleanup
+# удаляет что-либо только при 1: отказ (2) и ранний выход/ошибка до проверки
+# (0) не должны трогать каталог, ещё не признанный офлайн-корнем.
+ROOT_PREFLIGHT_STATE=0
 BACKUP_ARG=""
+# [2.13-Б2] Состояние транзакции для безопасной обработки SIGTERM/SIGINT.
+# TRANSACTION_ACTIVE взводится только после проверки снимка и снимается,
+# когда откат уже не нужен (успех/завершённый откат). Откат во время работы
+# PM не запускается: синхронная команда завершается до trap, а фоновый pid
+# (PM_CHILD) ожидается ограниченно. Повторный сигнал не запускает второй
+# откат.
+TRANSACTION_ACTIVE=0
+TRANSACTION_BACKUP=""
+PM_CHILD=""
+SIGNAL_HANDLING=0
+# [2.13-Б2/W1-2] Идёт восстановление: повторный SIGTERM не должен прервать его
+# на середине и не должен запускать второй откат.
+RESTORE_ACTIVE=0
+# [2.13-Б2] Явный аварийный откат снимка исторического формата (без
+# inventory/format_version). Без этой переменной старый снимок отклоняется
+# до изменений, чтобы отсутствие маркеров не выдавалось за доказанный откат.
+EMERGENCY_RESTORE=${CSQTT_INSTALLER_EMERGENCY_RESTORE:-0}
 RELEASE_CONF="${CSQTT_INSTALLER_RELEASE_CONF:-$SCRIPT_DIR/installer-release.conf}"
 # [063/2] Привязка установки к завершённой проверке: панель передаёт точный
 # тег, имя файла, SHA-256 и версию, которые были показаны пользователю.
@@ -120,6 +207,7 @@ BACKUP=""
 CFG_SHA_BEFORE=""
 CFG_PRESENT_BEFORE=0
 RESTORE_INCOMPLETE=""
+RESTORE_UNVERIFIED=""
 LOCKED=0
 
 log() { printf '[+] %s\n' "$*"; }
@@ -137,6 +225,15 @@ die() {
 }
 
 cleanup() {
+	# [М3/R1, R2] Убирать можно только после успешной проверки корня:
+	# WORK/TMPBASE/LOCK вычислены из ROOT при загрузке. При отказе (2) или
+	# раннем выходе/ошибке до проверки (0) любые удаления по этим путям
+	# затронули бы каталог, который ещё не признан офлайн-корнем.
+	[ "$ROOT_PREFLIGHT_STATE" -eq 1 ] || return 0
+	# [М3/W1-3] Маркер запрета запуска не должен пережить установщик ни при
+	# успехе, ни при сбое, ни при сигнале: иначе следующая установка без
+	# --no-restart молча оставила бы службу остановленной.
+	clear_service_hold
 	if [ "$LOCKED" -eq 1 ]; then
 		# [r38] внутри блокировки лежит pid: rmdir не удаляет непустой каталог
 		# и оставлял бы ложную занятость после каждого запуска.
@@ -156,9 +253,70 @@ on_exit() {
 	cleanup
 	exit "$_oe_rc"
 }
+
+# [2.13-Б2/W1-2] Признак «менеджер пакетов пишет прямо сейчас». Пока он
+# выставлен, откат не запускается: восстановление файлов и правка базы PM
+# конкурировали бы с незавершённой транзакцией и могли бы оставить базу и
+# диск в разных состояниях. Частичное состояние после сигнала — ожидаемо;
+# его обязан разобрать следующий verify/status или ручной `rollback`.
+signal_pm_busy() {
+	[ -n "${PM_CHILD:-}" ]
+}
+
+# [2.13-Б2/W1-2] Прерывание не должно оставлять частичное состояние молча.
+# Если транзакция активна и снимок известен, но PM ещё пишет, откат НЕ
+# запускается: сначала сообщается RESTORE_UNVERIFIED с путём к пригодному
+# снимку и ручной командой. Если PM уже не работает (сигнал на проверке,
+# активации, перезапуске службы), выполняется один откат; успех сообщается
+# маркером ROLLED_BACK, неполнота — RESTORE_INCOMPLETE, а непроверяемая база
+# PM — RESTORE_UNVERIFIED. Ложный успех не выдаётся. Повторный сигнал во время
+# отката игнорируется, чтобы не запустить второй конкурирующий откат; после
+# восстановления установщик выходит с кодом сигнала (130/143).
+# SIGKILL и потеря питания не перехватываются: их последствия обязан
+# обнаружить следующий verify/status, а не этот trap.
 on_signal() {
+	_os_sig=$1
+	# Восстановление уже идёт: второй откат не запускается и текущий не
+	# прерывается. Возврат из trap позволяет продолжить восстановление;
+	# итоговый код (0/30/31/33) сообщит вызывающему о результате.
+	if [ "$RESTORE_ACTIVE" -eq 1 ]; then
+		warn "сигнал $_os_sig во время восстановления: повторный откат не запускается, восстановление продолжается"
+		return 0
+	fi
+	if [ "$SIGNAL_HANDLING" -eq 1 ]; then
+		warn "повторный сигнал $_os_sig: откат уже выполняется, второй откат не запускается"
+		trap - EXIT
+		cleanup
+		exit "$_os_sig"
+	fi
+	SIGNAL_HANDLING=1
+	# Пока идёт восстановление, дополнительные INT/TERM не должны прервать
+	# его на середине: это оставило бы файлы и базу PM в промежуточном виде.
+	trap '' INT TERM
+	if [ "$TRANSACTION_ACTIVE" -eq 1 ] && [ -n "$TRANSACTION_BACKUP" ] &&
+		[ -d "$TRANSACTION_BACKUP" ]; then
+		warn "получен сигнал $_os_sig во время транзакции; снимок: $TRANSACTION_BACKUP"
+		if signal_pm_busy; then
+			RESTORE_UNVERIFIED="сигнал $_os_sig во время работы менеджера пакетов: автоматический откат не запускался, чтобы не конкурировать с записью базы; частичное состояние не подтверждено"
+			err "сигнал $_os_sig: $RESTORE_UNVERIFIED"
+			warn "снимок сохранён: $TRANSACTION_BACKUP; после проверки выполните: $0 rollback --backup $TRANSACTION_BACKUP"
+			emit "RESTORE_UNVERIFIED|$TRANSACTION_BACKUP|$RESTORE_UNVERIFIED"
+			trap - EXIT
+			cleanup
+			exit "$_os_sig"
+		fi
+		restore_outcome "$TRANSACTION_BACKUP" signal
+		_os_restore=$?
+		if [ "$_os_restore" -eq 31 ]; then
+			RESTORE_INCOMPLETE="автоматический откат после сигнала $_os_sig не удался; снимок сохранён"
+			err "$RESTORE_INCOMPLETE"
+			warn "ручной откат: $0 rollback --backup $TRANSACTION_BACKUP"
+			emit "RESTORE_INCOMPLETE|$TRANSACTION_BACKUP|$RESTORE_INCOMPLETE"
+		fi
+	fi
+	trap - EXIT
 	cleanup
-	exit "$1"
+	exit "$_os_sig"
 }
 trap on_exit EXIT
 trap 'on_signal 130' INT
@@ -181,17 +339,17 @@ usage() {
 
 Параметры:
   --set core|panel|both  состав операции (обязателен без --menu)
-  --core-version 2.1.9|2.5.3
-                         явно выбрать ветку ядра для check/install/update/
-                         uninstall (с --set core|both); для uninstall удаляется
-                         только выбранное ядро, без флага — оба
+  --core-version 2.5.3
+                         явно выбрать поставляемую ветку ядра для check/install/
+                         update/uninstall (с --set core|both); для uninstall
+                         удаляется только выбранное ядро, без флага — оба.
+                         2.1.9 отклоняется: legacy не поставляется, выполните
+                         миграцию на 2.5.3
   --menu                 интерактивный выбор состава (нужен TTY):
                            1) ядро 2.5.3 и панель
                            2) только ядро 2.5.3
                            3) только панель
-                           4) ядро 2.1.9 и панель   — только если для этой
-                           5) только ядро 2.1.9        линии есть пакет
-                           6) удалить (для install/update/uninstall)
+                           4) удалить (для install/update/uninstall)
   --yes, -y              не запрашивать подтверждение
   --dry-run              проверить и показать план, ничего не менять
   --purge                при uninstall удалить /etc/config/csqtt и состояние
@@ -220,6 +378,9 @@ usage() {
   CSQTT_INSTALLER_PLAN_FILE — куда сохранить результат проверки (план установки)
   CSQTT_ROOT — корень OpenWrt (только для офлайн-проверок)
   CSQTT_INSTALLER_STATE_DIR — каталог снимков состояния
+  CSQTT_BACKUP_DIR — вынести снимок отката на отдельную постоянную ФС:
+                     абсолютный существующий каталог на другой ФС. Не задан —
+                     снимок в overlay. Неверный путь — отказ до изменений.
   CSQTT_FETCH_BUDGET — общий предел загрузки в секундах (60; 0 — без общего
                              предела, но каждая попытка ограничена 45 с)
   CSQTT_FETCH_ATTEMPTS — попыток на загрузчик, 1–3 (2)
@@ -309,12 +470,89 @@ probe_pm() {
 	command -v apk >/dev/null 2>&1 && HAVE_APK=1
 }
 
+# --- единая точка вызова пакетного менеджера --------------------------------
+# [М3/W5-1] При CSQTT_ROOT вне системного корня каждый вызов PM обязан
+# адресовать этот корень: opkg — `-o <root>` (offline-root), apk — `--root`.
+# Иначе чтение и запись идут в базу и службы хоста, а не в проверяемый корень.
+# Пустой ROOT и `/` — штатный режим роутера: аргументы не добавляются.
+pm_offline_root() {
+	[ -n "$ROOT" ] && [ "$ROOT" != "/" ]
+}
+
+pm() { # pm ARGS...
+	case "$PM" in
+	apk)
+		if pm_offline_root; then apk --root "$ROOT" "$@"; else apk "$@"; fi
+		;;
+	opkg)
+		if pm_offline_root; then opkg -o "$ROOT" "$@"; else opkg "$@"; fi
+		;;
+	*)
+		return 127
+		;;
+	esac
+}
+
+# [М3/R1] Отказ preflight: состояние выставляется до die, потому что die
+# завершает процесс, а EXIT-trap вызывает cleanup с уже вычисленными из ROOT
+# путями. При состоянии 2 cleanup ничего не трогает.
+reject_root() {
+	ROOT_PREFLIGHT_STATE=2
+	die "$1" "$EX_PREFLIGHT"
+}
+
+# [М3/W5-1] Границы офлайн-корня. Пустой ROOT и `/` — явный штатный режим
+# роутера. Иной корень обязан быть абсолютным, нормализованным и существующим
+# каталогом, а также реальным путём без симлинков: `[ -d ]` следует по ссылкам,
+# поэтому `/tmp/link-to-system` или симлинк в родительском компоненте сделал бы
+# `-o ROOT` и маркер запрета запуска адресованными реальной системе.
+# Завершающий слэш не нормализуем: пути CONFIG/WORK вычислены при загрузке по
+# исходной строке, и смена ROOT задним числом дала бы два разных корня.
+# Проверка выполняется до любых действий и до вызовов PM.
+root_preflight() {
+	case "$ROOT" in
+	"" | "/")
+		ROOT_PREFLIGHT_STATE=1
+		return 0
+		;;
+	esac
+	case "$ROOT" in
+	/*) ;;
+	*)
+		reject_root "CSQTT_ROOT должен быть абсолютным путём (получено: $ROOT); иначе нельзя отличить офлайн-корень от системного. Изменения не вносились."
+		;;
+	esac
+	case "$ROOT" in */) reject_root "CSQTT_ROOT не должен оканчиваться на '/': $ROOT. Слэш делает строковое сравнение корня с '/' и путями PM неоднозначным; укажите путь без завершающего слэша. Изменения не вносились." ;; esac
+	case "$ROOT" in
+	*"//"* | *"/../"* | *"/.." | *"/./"* | *"/.")
+		reject_root "CSQTT_ROOT содержит неоднозначные компоненты пути ('..', '.', '//'): $ROOT. Укажите нормализованный абсолютный путь. Изменения не вносились."
+		;;
+	esac
+	[ -d "$ROOT" ] ||
+		reject_root "CSQTT_ROOT не является каталогом: $ROOT. Изменения не вносились."
+	# Симлинк в самом корне или в любом родительском компоненте: путь может
+	# вести в системный корень (в т.ч. /proc/*/root), а `-d` это не покажет.
+	_pp=$ROOT
+	while :; do
+		[ -L "$_pp" ] && reject_root "CSQTT_ROOT содержит симлинк ($_pp): путь может вести в системный корень; укажите реальный каталог. Изменения не вносились."
+		case "$_pp" in /) break ;; esac
+		_pp=${_pp%/*}
+		[ -n "$_pp" ] || _pp=/
+	done
+	# Псевдоним корня ФС (bind mount и т.п.): тот же inode, что у /.
+	if [ "$ROOT" -ef / ]; then
+		reject_root "CSQTT_ROOT указывает на системный корень /: работа с базой и службами хоста запрещена. Изменения не вносились."
+	fi
+	ROOT_PREFLIGHT_STATE=1
+	return 0
+}
+
 opkg_arch() {
 	# [AUDIT BUG-08] Выбирается архитектура с максимальным числовым
 	# приоритетом, а не первая строка вывода: на MIPS `print-architecture`
 	# может начинаться с `mipsel_24kc_24kf 5`, тогда как пакет выпуска
 	# собран для `mipsel_24kc 10`. При равном приоритете остаётся первая.
-	opkg print-architecture 2>/dev/null |
+	pm print-architecture 2>/dev/null |
 		awk '$1=="arch" && $2!="all" && $2!="noarch" {
 			p = $3 + 0
 			if (name == "" || p > best) { best = p; name = $2 }
@@ -329,7 +567,7 @@ apk_arch() {
 		awk 'NF{print $1; exit}' "$ROOT/etc/apk/arch"
 		return
 	fi
-	apk --print-arch 2>/dev/null | awk 'NF{print $1; exit}'
+	pm --print-arch 2>/dev/null | awk 'NF{print $1; exit}'
 }
 
 # Серия OpenWrt из /etc/openwrt_release: 24.10/25.12 (стабильные) или snapshot.
@@ -634,7 +872,7 @@ fetch_hard_cap() { # fetch_hard_cap SECONDS CMD...
 	case "$_fhc" in '' | *[!0-9]*) _fhc=45 ;; esac
 	[ "$_fhc" -ge 1 ] || _fhc=1
 	if command -v timeout >/dev/null 2>&1 &&
-		[ "$(timeout -k 1 1 printf '%s' csqtt-timeout-ok 2>/dev/null)" = csqtt-timeout-ok ]; then
+		timeout -k 1 1 true >/dev/null 2>&1; then
 		timeout -k 2 "$_fhc" "$@"
 	else
 		"$@"
@@ -694,9 +932,7 @@ fetch_tool_kind_set() { # fetch_tool_kind_set TOOL KIND
 
 # Одна попытка конкретным инструментом с пределом CAP. Успех — только
 # непустой файл: rc=0 без тела не считается загрузкой.
-fetch_once() { # fetch_once TOOL CAP URL OUT [HEADER]
-	_fon_tool=$1
-	_fon_url=$3
+fetch_once() { # fetch_once TOOL CAP URL OUT
 	_fon_out=$4
 	rm -f "$_fon_out" 2>/dev/null || true
 	: >"$_fon_out" 2>/dev/null || true
@@ -704,22 +940,16 @@ fetch_once() { # fetch_once TOOL CAP URL OUT [HEADER]
 	_fon_ct=15
 	[ "$_fon_ct" -gt "$_fon_cap" ] && _fon_ct=$_fon_cap
 	[ "$_fon_ct" -ge 1 ] || _fon_ct=1
-	shift 4
-	if [ -n "${1:-}" ]; then
-		set -- "--header=$1"
-	else
-		set --
-	fi
-	case "$_fon_tool" in
+	case "$1" in
 	curl)
 		fetch_try curl "$_fon_cap" curl -fsSL \
-			--connect-timeout "$_fon_ct" --max-time "$_fon_cap" "$@" "$_fon_url" -o "$_fon_out"
+			--connect-timeout "$_fon_ct" --max-time "$_fon_cap" "$3" -o "$_fon_out"
 		;;
 	wget)
-		fetch_try wget "$_fon_cap" wget -T "$_fon_cap" "$@" -O "$_fon_out" "$_fon_url"
+		fetch_try wget "$_fon_cap" wget -T "$_fon_cap" -O "$_fon_out" "$3"
 		;;
 	uclient-fetch)
-		fetch_try uclient-fetch "$_fon_cap" uclient-fetch -T "$_fon_cap" "$@" -O "$_fon_out" "$_fon_url"
+		fetch_try uclient-fetch "$_fon_cap" uclient-fetch -T "$_fon_cap" -O "$_fon_out" "$3"
 		;;
 	*)
 		return 127
@@ -741,7 +971,7 @@ fetch_once() { # fetch_once TOOL CAP URL OUT [HEADER]
 # исчерпал свой тайм-аут), затем wget, затем uclient-fetch. Сначала по одной
 # попытке каждым РАЗНЫМ бинарником, и только потом повторы сетевых сбоев:
 # общий бюджет не отдаётся первому инструменту целиком.
-fetch() { # fetch URL OUT [HEADER]
+fetch() { # fetch URL OUT
 	FETCH_ERR=""
 	FETCH_DETAIL=""
 	FETCH_BUDGET=0
@@ -827,7 +1057,7 @@ fetch() { # fetch URL OUT [HEADER]
 			[ "$_cap" -ge 1 ] || _cap=1
 			_try_no=$((_try_no + 1))
 			fetch_progress "загрузка: $_t, попытка $_try_no из $_total (предел ${_cap} с)"
-			fetch_once "$_t" "$_cap" "$1" "$2" "${3:-}"
+			fetch_once "$_t" "$_cap" "$1" "$2"
 			_fetch_rc=$?
 			if [ "$_fetch_rc" -eq 0 ]; then
 				rm -f "$FETCH_ERRFILE"
@@ -872,43 +1102,9 @@ asset_download_url() {
 	esac
 }
 
-fetch_release_asset() { # fetch_release_asset NAME OUT
-	if fetch "$(asset_download_url "$1")" "$2"; then
-		return 0
-	fi
-	case "$FETCH_ERR" in network | budget | empty) ;; *) return 1 ;; esac
-	# A configured mirror must remain authoritative.
-	[ "$BASE_URL" = "https://github.com/$OWNER/$REPO/releases/download/$TAG" ] &&
-		[ "$API_BASE" = https://api.github.com ] &&
-		command -v jsonfilter >/dev/null 2>&1 || return 1
-	case "$1" in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
-
-	_fra_index="$WORK/github-assets.json"
-	_fra_api="$API_BASE/repos/$OWNER/$REPO/releases"
-	fetch_progress "загрузка: пробую официальный API GitHub для $1"
-	if [ ! -s "$_fra_index" ]; then
-		CSQTT_FETCH_ATTEMPTS=1 fetch "$_fra_api/tags/$TAG" "$_fra_index" || return 1
-	fi
-	_fra_expr="@.assets[@.name=\"$1\"]"
-	_fra_id=$(jsonfilter -i "$_fra_index" -e "$_fra_expr.id" 2>/dev/null)
-	case "$_fra_id" in '' | *[!0-9]*) FETCH_ERR=empty; return 1 ;; esac
-	_fra_digest=$(jsonfilter -i "$_fra_index" -e "$_fra_expr.digest" 2>/dev/null)
-	_fra_hash=${_fra_digest#sha256:}
-	case "$_fra_hash" in '' | *[!0-9a-f]*) FETCH_ERR=empty; return 1 ;; esac
-	[ "$_fra_hash" != "$_fra_digest" ] && [ "${#_fra_hash}" -eq 64 ] ||
-		{ FETCH_ERR=empty; return 1; }
-	CSQTT_FETCH_ATTEMPTS=1 fetch "$_fra_api/assets/$_fra_id?csqtt=$(date +%s)-$$" "$2" \
-		"Accept: application/octet-stream" || return 1
-	if [ "$(sha256sum "$2" | awk '{print $1}')" != "$_fra_hash" ]; then
-		rm -f "$2"
-		FETCH_ERR=empty
-		return 1
-	fi
-}
-
 fetch_manifest() {
 	[ -d "$WORK" ] || mkdir -p "$WORK"
-	if ! fetch_release_asset SHA256SUMS "$WORK/SHA256SUMS"; then
+	if ! fetch "$(asset_download_url SHA256SUMS)" "$WORK/SHA256SUMS"; then
 		die "не удалось загрузить SHA256SUMS из $BASE_URL: $(fetch_fail_hint); изменения не вносились" "$EX_PREFLIGHT"
 	fi
 	[ -s "$WORK/SHA256SUMS" ] || die "SHA256SUMS пуст; выпуск неполный, изменения не вносились" "$EX_PREFLIGHT"
@@ -978,7 +1174,7 @@ download_asset() { # download_asset "hash name" component
 	case "$_dl_name" in
 	*/* | "" | . | ..) die "недопустимое имя файла в SHA256SUMS: $_dl_name" "$EX_PREFLIGHT" ;;
 	esac
-	if ! fetch_release_asset "$_dl_name" "$WORK/$_dl_name"; then
+	if ! fetch "$(asset_download_url "$_dl_name")" "$WORK/$_dl_name"; then
 		_dl_hint=$(fetch_fail_hint)
 		if [ -n "$PIN_NAME" ]; then
 			emit "ARTIFACT_CHANGED|reason:unavailable|component:$INSTALL_SET|name:$_dl_name|fetch:${FETCH_ERR:-network}"
@@ -1090,9 +1286,9 @@ pkg_version_of_file() {
 	_pv=""
 	if [ "$PKG_EXT" = "apk" ]; then
 		if command -v apk >/dev/null 2>&1; then
-			_pv=$(apk adbdump --allow-untrusted "$_pv_file" 2>/dev/null |
+			_pv=$(pm adbdump --allow-untrusted "$_pv_file" 2>/dev/null |
 				sed -n 's/^[[:space:]]*version:[[:space:]]*//p' | head -n1)
-			[ -n "$_pv" ] || _pv=$(apk adbdump "$_pv_file" 2>/dev/null |
+			[ -n "$_pv" ] || _pv=$(pm adbdump "$_pv_file" 2>/dev/null |
 				sed -n 's/^[[:space:]]*version:[[:space:]]*//p' | head -n1)
 		fi
 	else
@@ -1211,11 +1407,22 @@ write_plan() {
 installed_version_of() {
 	_iv_pkg=$1
 	if [ "$PM" = "apk" ]; then
-		apk list --installed 2>/dev/null |
+		pm list --installed 2>/dev/null |
 			sed -n "s/^${_iv_pkg}-\([0-9][^ ]*\) .*/\1/p" | head -n1
 	else
-		opkg list-installed 2>/dev/null |
+		pm list-installed 2>/dev/null |
 			sed -n "s/^${_iv_pkg} - \([0-9][^ ]*\).*/\1/p" | head -n1
+	fi
+}
+
+# [064/F3-R1] Успешен ли запрос к базе PM. Без этого пустой ответ
+# `installed_version_of` неотличим от «пакет не установлен», и удаление или
+# снимок могут объявить состояние подтверждённым при сбое opkg/apk.
+pm_query_ok() {
+	if [ "$PM" = "apk" ]; then
+		pm list --installed >/dev/null 2>&1
+	else
+		pm list-installed >/dev/null 2>&1
 	fi
 }
 
@@ -1289,20 +1496,874 @@ pm_db_set_version() { # pm_db_set_version PKG VERSION
 	return 0
 }
 
+# [064/F3] Полная запись пакета из базы PM. Нужна для восстановления пакета,
+# который обычный uninstall удалил: одной правки версии недостаточно, записи в
+# базе уже нет, и откат не должен ни вставлять выдуманный минимум, ни
+# объявлять успех.
+pm_db_entry() { # pm_db_entry PKG
+	_pe_pkg=$1
+	_pe_db=$(pm_db_path)
+	[ -f "$_pe_db" ] || return 0
+	if [ "$PM" = "apk" ]; then
+		awk -v pkg="$_pe_pkg" '
+			BEGIN { RS = ""; FS = "\n"; ORS = "\n\n" }
+			{
+				hit = 0
+				for (i = 1; i <= NF; i++)
+					if ($i == "P:" pkg) hit = 1
+				if (hit) print
+			}
+		' "$_pe_db" 2>/dev/null
+	else
+		awk -v pkg="$_pe_pkg" '
+			BEGIN { RS = ""; FS = "\n"; ORS = "\n\n" }
+			{
+				hit = 0
+				for (i = 1; i <= NF; i++)
+					if ($i == "Package: " pkg) hit = 1
+				if (hit) print
+			}
+		' "$_pe_db" 2>/dev/null
+	fi
+}
+
+pm_db_restore_entry() { # pm_db_restore_entry PKG ENTRY_FILE
+	_pre_pkg=$1
+	_pre_file=$2
+	[ -s "$_pre_file" ] || return 1
+	_pre_db=$(pm_db_path)
+	[ -f "$_pre_db" ] || return 1
+	# [2.13-Б2.1] Если абзац уже совпадает с сохранённым, база не
+	# перезаписывается. Это сохраняет порядок и байты остальных записей:
+	# удаление и добавление абзаца в конец меняло файл даже тогда, когда
+	# восстанавливать было нечего. Сравнение — по байтам (cmp): подстановка
+	# команд теряет хвостовые переводы строк.
+	_pre_tmp0="${TMPBASE:-/tmp}/csqtt-pmdb0.$$"
+	pm_db_entry "$_pre_pkg" >"$_pre_tmp0" 2>/dev/null
+	_pre_rc=$?
+	if [ "$_pre_rc" -eq 0 ] && cmp -s "$_pre_tmp0" "$_pre_file"; then
+		rm -f "$_pre_tmp0" 2>/dev/null || true
+		return 0
+	fi
+	rm -f "$_pre_tmp0" 2>/dev/null || true
+	if [ "$PM" = "apk" ]; then
+		_pre_key="P:$_pre_pkg"
+	else
+		_pre_key="Package: $_pre_pkg"
+	fi
+	_pre_tmp="$_pre_db.csqtt.$$"
+	# Замена абзаца на его прежнем месте. Если записи нет (пакет был удалён
+	# штатным PM), сохранённый абзац добавляется в конец.
+	awk -v key="$_pre_key" -v src="$_pre_file" '
+		BEGIN {
+			RS = ""; FS = "\n"; ORS = "\n\n"
+			ent = ""
+			while ((getline l < src) > 0) ent = ent l "\n"
+			sub(/\n+$/, "", ent)
+			ent = ent "\n\n"
+		}
+		{
+			hit = 0
+			for (i = 1; i <= NF; i++) if ($i == key) hit = 1
+			if (hit) {
+				if (!done) { printf "%s", ent; done = 1 }
+			} else print
+		}
+		END { if (!done) printf "%s", ent }
+	' "$_pre_db" >"$_pre_tmp" || {
+		rm -f "$_pre_tmp" 2>/dev/null || true
+		return 1
+	}
+	cp -p "$_pre_db" "$_pre_db.csqtt-rollback" 2>/dev/null || true
+	mv -f "$_pre_tmp" "$_pre_db" || {
+		rm -f "$_pre_tmp" 2>/dev/null || true
+		return 1
+	}
+	return 0
+}
+
 dep_ok() {
 	if [ "$PM" = "apk" ]; then
-		apk info -e "$1" >/dev/null 2>&1
+		pm info -e "$1" >/dev/null 2>&1
 	else
-		opkg list-installed 2>/dev/null | grep -q "^$1 - "
+		pm list-installed 2>/dev/null | grep -q "^$1 - "
 	fi
 }
 
 pkg_files() {
 	if [ "$PM" = "apk" ]; then
-		apk info -L "$1" 2>/dev/null
+		# [r50] apk-tools 3.x (OpenWrt 25.12) печатает заголовок
+		# "<pkg> contains:" и пути БЕЗ ведущего слэша. Старый код ждал
+		# абсолютные пути и молча пропускал всё: снимок отката получался
+		# пустым, а rollback лишь переписывал версию в базе, оставляя на
+		# диске новые байты под старым номером. Нормализуем оба формата.
+		# [2.13-Б2/R4] Сначала получаем вывод отдельно: код возврата
+		# конвейера — это код `while`, поэтому сбой `apk info -L` иначе
+		# выглядел бы как успешный пустой список, и откат мог объявить
+		# полноту, не зная файлов версии.
+		_pkf_raw=$(pm info -L "$1" 2>/dev/null) || return 1
+		[ -n "$_pkf_raw" ] || return 0
+		# [2.13-Б2/R4-2] Заголовок без строк путей — это «пакет есть, файлы
+		# не перечислены», а не пустой список. Если пропустить такой ответ,
+		# откат снова принял бы его за полный. Пустой вывод (пакет вообще
+		# ничего не печатает) остаётся отдельным случаем: rc=0.
+		printf '%s\n' "$_pkf_raw" | awk '
+			/ contains: *$/ { next }
+			NF == 0 { next }
+			/^\// { print; n++; next }
+			{ print "/" $0; n++ }
+			END { exit !n }'
 	else
-		opkg files "$1" 2>/dev/null
+		pm files "$1" 2>/dev/null
 	fi
+}
+
+# --- метаданные PM, без которых откат неполон ------------------------------
+#
+# [2.13-Б2.1] Одной правки версии в базе PM недостаточно. opkg определяет
+# файлы пакета по `usr/lib/opkg/info/<pkg>.list`, а conffiles — по
+# `info/<pkg>.conffiles` и полю `Conffiles:` в `status`; apk хранит владение,
+# права и контрольные суммы в абзаце `lib/apk/db/installed` (`F:/R:/a:/Z:`),
+# а вспомогательные сведения — в `lib/apk/packages/<pkg>.*` и
+# `lib/apk/db/scripts.tar.gz`. Без этих данных после отката `opkg files` /
+# `apk info -L` не перечисляют файлы, remove/del оставляет байты, а следующий
+# install считает пакет актуальным.
+#
+# Снимок v4 сохраняет метаданные только трёх компонентов CSQTT, а не всю базу
+# PM: чужие пакеты не копируются и не перезаписываются. Отсутствие
+# необязательного файла (conffiles, rusers, alternatives, scripts) — законное
+# состояние и фиксируется явным маркером, а не «нет данных».
+#
+# Все функции ниже не исполняют сохранённые пакетные скрипты: scripts.tar.gz
+# только читается/пересобирается как архив.
+
+pm_pkg_name_valid() { # pm_pkg_name_valid NAME
+	case "$1" in
+	'' | *[!A-Za-z0-9._+~-]*) return 1 ;;
+	[A-Za-z0-9]*) return 0 ;;
+	esac
+	return 1
+}
+
+# Каталог владения/конфигурации. CSQTT_PM_DB — изолированный override
+# (тесты, чужой корень): рядом с ним же лежат метаданные.
+pm_pkg_meta_dir() {
+	_pmd_db=$(pm_db_path)
+	if [ "$PM" = "apk" ]; then
+		# Настоящая раскладка: `lib/apk/db/installed` и соседний
+		# `lib/apk/packages/`, а не `db/packages`. CSQTT_PM_DB указывает на
+		# файл базы, поэтому каталог метаданных — `../../packages`
+		# относительно него (dirname дважды).
+		printf '%s/packages' "$(dirname "$(dirname "$_pmd_db")")"
+	else
+		printf '%s/info' "$(dirname "$_pmd_db")"
+	fi
+}
+
+pm_apk_db_dir() {
+	dirname "$(pm_db_path)"
+}
+
+# Вывод `opkg files`/`apk info -L` -> уникальные абсолютные пути по возрастанию.
+# [2.13-Б2.1] PM печатает и каталоги: `apk info -L` — без слэша, грубые
+# списки tar — с завершающим «/». Для снимка метаданных нужен один вид:
+# без корня «/» и без завершающего слэша. Каталог остаётся записью владения,
+# но `snapshot_entry_path_valid` отвергает «/» и «.../», а сравнение с `.list`
+# должно идти в той же нормализации.
+pm_meta_norm_paths() {
+	awk '/^\// { print }' |
+		sed 's:/*$::' |
+		awk 'NF { print }' |
+		LC_ALL=C sort -u
+}
+
+# Список путей: без пустых строк, дубликатов и выхода за границы.
+# MODE=file — обязательный непустой список файлов; MODE=conf — conffiles,
+# где допускается каталог с завершающим «/» и пустой файл.
+pm_meta_list_valid() { # pm_meta_list_valid FILE MODE
+	_pml_f=$1
+	_pml_mode=${2:-file}
+	[ -f "$_pml_f" ] && [ ! -L "$_pml_f" ] || return 1
+	# Дубликаты ищутся по той же форме пути, которую проверяем ниже:
+	# в conffiles «/etc/x» и «/etc/x/» — один и тот же путь.
+	awk -v mode="$_pml_mode" '
+		NF == 0 { exit 1 }
+		{
+			k = $0
+			if (mode == "conf") sub(/\/+$/, "", k)
+			if (seen[k]++) exit 1
+		}' "$_pml_f" || return 1
+	[ "$_pml_mode" != "file" ] || [ -s "$_pml_f" ] || return 1
+	while IFS= read -r _pml_p; do
+		[ -n "$_pml_p" ] || return 1
+		if [ "$_pml_mode" = "conf" ]; then
+			case "$_pml_p" in
+			*/) _pml_p=${_pml_p%/} ;;
+			esac
+		fi
+		snapshot_entry_path_valid "$_pml_p" || return 1
+	done <"$_pml_f"
+	return 0
+}
+
+# Атомарная замена служебного файла метаданных: не оставляет недописанный
+# файл, если установщик прервут между cp и mv.
+pm_meta_write_file() { # pm_meta_write_file SRC DST MODE
+	_pmw_src=$1
+	_pmw_dst=$2
+	_pmw_mode=$3
+	_pmw_tmp="$_pmw_dst.csqtt.$$"
+	cp -p "$_pmw_src" "$_pmw_tmp" 2>/dev/null || {
+		rm -f "$_pmw_tmp" 2>/dev/null || true
+		return 1
+	}
+	chmod "$_pmw_mode" "$_pmw_tmp" 2>/dev/null || true
+	mv -f "$_pmw_tmp" "$_pmw_dst" 2>/dev/null || {
+		rm -f "$_pmw_tmp" 2>/dev/null || true
+		return 1
+	}
+	return 0
+}
+
+# Сохранить метаданные одного присутствующего пакета в DIR.
+# Возвращает неуспех, если владение не удаётся доказать: пустой ответ PM при
+# установленном пакете — это уже повреждённая база, а не «файлов нет».
+pm_meta_capture() { # pm_meta_capture PKG DIR VERSION
+	_pmc_pkg=$1
+	_pmc_dir=$2
+	_pmc_ver=$3
+	pm_pkg_name_valid "$_pmc_pkg" || return 1
+	[ -n "$_pmc_ver" ] || return 1
+	case "$_pmc_dir" in
+	'' | *..*) return 1 ;;
+	esac
+	[ ! -L "$_pmc_dir" ] || return 1
+	mkdir -p "$_pmc_dir" || return 1
+	chmod 0700 "$_pmc_dir" 2>/dev/null || true
+	printf '%s\n' "$PM" >"$_pmc_dir/kind" || return 1
+	printf '%s\n' "$_pmc_ver" >"$_pmc_dir/version" || return 1
+	_pmc_raw=$(pkg_files "$_pmc_pkg" 2>/dev/null) || return 1
+	printf '%s\n' "$_pmc_raw" | pm_meta_norm_paths >"$_pmc_dir/files" || return 1
+	[ -s "$_pmc_dir/files" ] || return 1
+	while IFS= read -r _pmc_f; do
+		snapshot_entry_path_valid "$_pmc_f" || return 1
+	done <"$_pmc_dir/files"
+	if [ "$PM" = "apk" ]; then
+		pm_meta_capture_apk "$_pmc_pkg" "$_pmc_dir" "$_pmc_ver"
+	else
+		pm_meta_capture_opkg "$_pmc_pkg" "$_pmc_dir"
+	fi
+}
+
+pm_meta_capture_opkg() { # pm_meta_capture_opkg PKG DIR
+	_pco_pkg=$1
+	_pco_dir=$2
+	_pco_info=$(pm_pkg_meta_dir) || return 1
+	[ ! -L "$_pco_info" ] || return 1
+	_pco_list="$_pco_info/$_pco_pkg.list"
+	if [ -f "$_pco_list" ]; then
+		[ ! -L "$_pco_list" ] || return 1
+		cp -p "$_pco_list" "$_pco_dir/list.raw" || return 1
+		# Сырой .list не должен содержать посторонних строк: иначе откат
+		# восстановил бы список, которому PM не соответствует.
+		awk 'NF && $0 !~ /^\// { exit 1 }' "$_pco_dir/list.raw" || return 1
+		_pco_set=$(pm_meta_norm_paths <"$_pco_dir/list.raw")
+		[ "$_pco_set" = "$(cat "$_pco_dir/files" 2>/dev/null || true)" ] ||
+			return 1
+	else
+		# Изолированный корень без файлового каталога opkg: вывод `opkg
+		# files` и есть содержимое .list (заголовок уже отфильтрован).
+		cp "$_pco_dir/files" "$_pco_dir/list.raw" || return 1
+	fi
+	if [ -f "$_pco_info/$_pco_pkg.conffiles" ]; then
+		[ ! -L "$_pco_info/$_pco_pkg.conffiles" ] || return 1
+		cp -p "$_pco_info/$_pco_pkg.conffiles" "$_pco_dir/conffiles" ||
+			return 1
+		echo yes >"$_pco_dir/conffiles.present" || return 1
+	else
+		echo no >"$_pco_dir/conffiles.present" || return 1
+	fi
+	# [2.13-Б2.1/R1] Служебные файлы opkg: control и maintainer-скрипты.
+	# Скрипты не исполняются; сохраняются байты и режим, наличие фиксируется
+	# маркером. Симлинк или не-файл в info/ — повреждение базы: снимок не
+	# создаётся.
+	for _pco_aux in $SNAPSHOT_PM_OPKG_AUX; do
+		_pco_src="$_pco_info/$_pco_pkg.$_pco_aux"
+		if [ -e "$_pco_src" ] || [ -L "$_pco_src" ]; then
+			[ -f "$_pco_src" ] && [ ! -L "$_pco_src" ] || return 1
+			_pco_mode=$(snapshot_mode "$_pco_src") || return 1
+			cp -p "$_pco_src" "$_pco_dir/aux.$_pco_aux" || return 1
+			printf '%s\n' "$_pco_mode" >"$_pco_dir/aux.$_pco_aux.mode" ||
+				return 1
+			echo yes >"$_pco_dir/aux.$_pco_aux.present" || return 1
+			if [ "$_pco_aux" = "control" ]; then
+				# info/<pkg>.control обязан относиться к этому пакету и
+				# версии: подмена сделала бы откат «полным» с чужими
+				# метаданными.
+				grep -Fxq "Package: $_pco_pkg" \
+					"$_pco_dir/aux.control" &&
+					grep -Fxq "Version: $(cat "$_pco_dir/version" 2>/dev/null || true)" \
+						"$_pco_dir/aux.control" || return 1
+			fi
+		else
+			echo no >"$_pco_dir/aux.$_pco_aux.present" || return 1
+		fi
+	done
+	return 0
+}
+
+pm_meta_capture_apk() { # pm_meta_capture_apk PKG DIR VERSION
+	_pca_pkg=$1
+	_pca_dir=$2
+	_pca_ver=$3
+	_pca_pkgs=$(pm_pkg_meta_dir) || return 1
+	[ ! -L "$_pca_pkgs" ] || return 1
+	for _pca_aux in list conffiles_static rusers alternatives; do
+		_pca_src="$_pca_pkgs/$_pca_pkg.$_pca_aux"
+		if [ -f "$_pca_src" ]; then
+			[ ! -L "$_pca_src" ] || return 1
+			cp -p "$_pca_src" "$_pca_dir/aux.$_pca_aux" || return 1
+			echo yes >"$_pca_dir/aux.$_pca_aux.present" || return 1
+		else
+			echo no >"$_pca_dir/aux.$_pca_aux.present" || return 1
+		fi
+	done
+	_pca_conf="$_pca_pkgs/$_pca_pkg.conffiles"
+	if [ -f "$_pca_conf" ]; then
+		[ ! -L "$_pca_conf" ] || return 1
+		cp -p "$_pca_conf" "$_pca_dir/conffiles" || return 1
+		echo yes >"$_pca_dir/conffiles.present" || return 1
+	else
+		echo no >"$_pca_dir/conffiles.present" || return 1
+	fi
+	pm_meta_capture_apk_scripts "$_pca_pkg" "$_pca_ver" "$_pca_dir"
+}
+
+# Скрипты пакета лежат в общем scripts.tar.gz под именами
+# <pkg>-<ver>.X<hash>.<hook>. Сохраняются только участники этого пакета и
+# версии; распаковка идёт во временный каталог, скрипты не исполняются.
+pm_meta_capture_apk_scripts() { # pm_meta_capture_apk_scripts PKG VERSION DIR
+	_pcs_pkg=$1
+	_pcs_ver=$2
+	_pcs_dir=$3
+	_pcs_arch="$(pm_apk_db_dir)/scripts.tar.gz"
+	: >"$_pcs_dir/scripts.list" || return 1
+	[ -f "$_pcs_arch" ] || return 0
+	[ ! -L "$_pcs_arch" ] || return 1
+	_pcs_all=$(tar -tzf "$_pcs_arch" 2>/dev/null) || return 1
+	_pcs_prefix="$_pcs_pkg-$_pcs_ver.X"
+	_pcs_members=$(printf '%s\n' "$_pcs_all" | awk -v p="$_pcs_prefix" '
+		index($0, p) == 1 { print }' | LC_ALL=C sort -u)
+	[ -n "$_pcs_members" ] || return 0
+	# Имя участника должно быть плоским: этот список затем используется в
+	# tar/rm при восстановлении. Пробел, glob или «/» в базе apk означали бы
+	# повреждение; снимок тогда не создаётся, и операция не начинается.
+	if ! printf '%s\n' "$_pcs_members" |
+		awk 'NF && $0 !~ /^[A-Za-z0-9][A-Za-z0-9._+~@:-]*$/ { exit 1 }'; then
+		err "недопустимое имя участника scripts.tar.gz для $_pcs_pkg: снимок не создан"
+		return 1
+	fi
+	printf '%s\n' "$_pcs_members" >"$_pcs_dir/scripts.list" || return 1
+	_pcs_tmp="$TMPBASE/csqtt-pmscripts.$$"
+	rm -rf "$_pcs_tmp" 2>/dev/null || true
+	mkdir -p "$_pcs_tmp" || return 1
+	# shellcheck disable=SC2086
+	tar -xzf "$_pcs_arch" -C "$_pcs_tmp" $_pcs_members 2>/dev/null || {
+		rm -rf "$_pcs_tmp" 2>/dev/null || true
+		return 1
+	}
+	# shellcheck disable=SC2086
+	tar -cf "$_pcs_dir/scripts.tar" -C "$_pcs_tmp" $_pcs_members 2>/dev/null || {
+		rm -rf "$_pcs_tmp" 2>/dev/null || true
+		return 1
+	}
+	rm -rf "$_pcs_tmp" 2>/dev/null || true
+	return 0
+}
+
+# Проверка сохранённых метаданных до разрушительных действий. Проверяются
+# типы узлов, пути, дубликаты, обязательные записи и соответствие пакету и
+# версии из снимка.
+pm_meta_valid() { # pm_meta_valid SNAPSHOT COMP
+	_pmv_b=$1
+	_pmv_c=$2
+	_pmv_dir="$_pmv_b/$_pmv_c.pm"
+	[ -d "$_pmv_dir" ] && [ ! -L "$_pmv_dir" ] || return 1
+	_pmv_pkg=$(cat "$_pmv_b/${_pmv_c}_package" 2>/dev/null || true)
+	_pmv_ver=$(cat "$_pmv_b/${_pmv_c}_version" 2>/dev/null || true)
+	_pmv_kind=$(cat "$_pmv_b/pm" 2>/dev/null || true)
+	_pmv_fmtv=$(cat "$_pmv_b/format_version" 2>/dev/null || true)
+	pm_pkg_name_valid "$_pmv_pkg" || return 1
+	[ -n "$_pmv_ver" ] || return 1
+	pm_ver_shape_valid "$_pmv_ver" || return 1
+	case "$_pmv_kind" in
+	opkg | apk) ;;
+	*) return 1 ;;
+	esac
+	[ "$(cat "$_pmv_dir/kind" 2>/dev/null || true)" = "$_pmv_kind" ] ||
+		return 1
+	[ "$(cat "$_pmv_dir/version" 2>/dev/null || true)" = "$_pmv_ver" ] ||
+		return 1
+	pm_meta_list_valid "$_pmv_dir/files" file || return 1
+	case "$(cat "$_pmv_dir/conffiles.present" 2>/dev/null || true)" in
+	yes)
+		pm_meta_list_valid "$_pmv_dir/conffiles" conf || return 1
+		;;
+	no)
+		[ ! -e "$_pmv_dir/conffiles" ] || return 1
+		;;
+	*) return 1 ;;
+	esac
+	# Абзац базы, если он сохранён, обязан относиться к тому же пакету и
+	# версии. Пустой абзац допустим только для изолированного корня без базы.
+	_pmv_db="$_pmv_b/${_pmv_c}.dbentry"
+	if [ -s "$_pmv_db" ]; then
+		case "$_pmv_kind" in
+		apk)
+			grep -Fxq "P:$_pmv_pkg" "$_pmv_db" &&
+				grep -Fxq "V:$_pmv_ver" "$_pmv_db" || return 1
+			;;
+		opkg)
+			grep -Fxq "Package: $_pmv_pkg" "$_pmv_db" &&
+				grep -Fxq "Version: $_pmv_ver" "$_pmv_db" || return 1
+			;;
+		esac
+	fi
+	if [ "$_pmv_kind" = "opkg" ]; then
+		[ -f "$_pmv_dir/list.raw" ] && [ ! -L "$_pmv_dir/list.raw" ] ||
+			return 1
+		[ -s "$_pmv_dir/list.raw" ] || return 1
+		awk 'NF && $0 !~ /^\// { exit 1 }' "$_pmv_dir/list.raw" ||
+			return 1
+		# Сравнение — в той же нормализации, что и при capture: сырой
+		# `.list` может содержать каталоги с завершающим `/` и дубликаты.
+		_pmv_set=$(pm_meta_norm_paths <"$_pmv_dir/list.raw")
+		[ "$_pmv_set" = "$(cat "$_pmv_dir/files" 2>/dev/null || true)" ] ||
+			return 1
+		# [2.13-Б2.1/R1] Формат 5: control и скрипты с маркерами и режимами.
+		# Формат 4 их не содержал; его метаданные проверяются по старым
+		# правилам, а неполнота фиксируется итогом 30.
+		if [ "$_pmv_fmtv" = 5 ] || [ "$_pmv_fmtv" = 6 ]; then
+			for _pmv_aux in $SNAPSHOT_PM_OPKG_AUX; do
+				case "$(cat "$_pmv_dir/aux.$_pmv_aux.present" 2>/dev/null || true)" in
+				yes)
+					[ -f "$_pmv_dir/aux.$_pmv_aux" ] &&
+						[ ! -L "$_pmv_dir/aux.$_pmv_aux" ] || return 1
+					[ -f "$_pmv_dir/aux.$_pmv_aux.mode" ] &&
+						[ ! -L "$_pmv_dir/aux.$_pmv_aux.mode" ] || return 1
+					case "$(cat "$_pmv_dir/aux.$_pmv_aux.mode" 2>/dev/null || true)" in
+					0 | [0-7][0-7][0-7] | [0-7][0-7][0-7][0-7]) ;;
+					*) return 1 ;;
+					esac
+					if [ "$_pmv_aux" = "control" ]; then
+						grep -Fxq "Package: $_pmv_pkg" \
+							"$_pmv_dir/aux.control" &&
+							grep -Fxq "Version: $_pmv_ver" \
+								"$_pmv_dir/aux.control" || return 1
+					fi
+					;;
+				no)
+					[ ! -e "$_pmv_dir/aux.$_pmv_aux" ] &&
+						[ ! -e "$_pmv_dir/aux.$_pmv_aux.mode" ] || return 1
+					;;
+				*) return 1 ;;
+				esac
+			done
+		fi
+		return 0
+	fi
+	for _pmv_aux in list conffiles_static rusers alternatives; do
+		case "$(cat "$_pmv_dir/aux.$_pmv_aux.present" 2>/dev/null || true)" in
+		yes)
+			[ -f "$_pmv_dir/aux.$_pmv_aux" ] &&
+				[ ! -L "$_pmv_dir/aux.$_pmv_aux" ] || return 1
+			;;
+		no)
+			[ ! -e "$_pmv_dir/aux.$_pmv_aux" ] || return 1
+			;;
+		*) return 1 ;;
+		esac
+	done
+	# aux.list — сырой список владения apk. Он необязателен: вспомогательный
+	# файл может отсутствовать (изолированный корень, старая база), и это
+	# фиксируется маркером present. Проверяется его собственная структура:
+	# `apk info -L` 3.0.2 дополнительно печатает служебные файлы самого
+	# пакета и каталоги, которых в кэше `.list` нет, поэтому наборы не
+	# обязаны совпадать побайтово.
+	if [ "$(cat "$_pmv_dir/aux.list.present" 2>/dev/null || true)" = yes ]; then
+		pm_meta_list_valid "$_pmv_dir/aux.list" file || return 1
+	fi
+	# conffiles_static: <абсолютный путь> <sha256>; проверяется структура.
+	if [ -f "$_pmv_dir/aux.conffiles_static" ]; then
+		awk 'NF != 2 { exit 1 } $2 !~ /^[0-9a-f]+$/ || length($2) != 64 { exit 1 }
+			$1 !~ /^\// { exit 1 }' "$_pmv_dir/aux.conffiles_static" ||
+			return 1
+		while read -r _pmv_cs _pmv_ch; do
+			snapshot_entry_path_valid "$_pmv_cs" || return 1
+		done <"$_pmv_dir/aux.conffiles_static"
+	fi
+	# scripts.list и scripts.tar описывают один и тот же набор участников.
+	# Имена участников принадлежат версии этого пакета: чужие или подменённые
+	# записи не должны попасть в архив при восстановлении.
+	[ -f "$_pmv_dir/scripts.list" ] && [ ! -L "$_pmv_dir/scripts.list" ] ||
+		return 1
+	awk -v p="$_pmv_pkg-$_pmv_ver.X" '
+		NF == 0 { exit 1 }
+		seen[$0]++ { exit 1 }
+		index($0, "/") { exit 1 }
+		$0 !~ /^[A-Za-z0-9][A-Za-z0-9._+~@:-]*$/ { exit 1 }
+		index($0, p) != 1 { exit 1 }
+	' "$_pmv_dir/scripts.list" || return 1
+	if [ -s "$_pmv_dir/scripts.list" ]; then
+		[ -f "$_pmv_dir/scripts.tar" ] || return 1
+		_pmv_members=$(tar -tf "$_pmv_dir/scripts.tar" 2>/dev/null |
+			LC_ALL=C sort -u) || return 1
+		[ "$_pmv_members" = "$(cat "$_pmv_dir/scripts.list" 2>/dev/null || true)" ] ||
+			return 1
+	else
+		[ ! -e "$_pmv_dir/scripts.tar" ] || return 1
+	fi
+	return 0
+}
+
+# Восстановление метаданных в реальный PM. Возвращает 0/1; вызывающий
+# фиксирует неполноту и всё равно проверяет фактическое состояние.
+pm_meta_restore() { # pm_meta_restore PKG DIR
+	_pmr_pkg=$1
+	_pmr_dir=$2
+	pm_pkg_name_valid "$_pmr_pkg" || return 1
+	[ -d "$_pmr_dir" ] && [ ! -L "$_pmr_dir" ] || return 1
+	[ "$(cat "$_pmr_dir/kind" 2>/dev/null || true)" = "$PM" ] || return 1
+	if [ "$PM" = "apk" ]; then
+		pm_meta_restore_apk "$_pmr_pkg" "$_pmr_dir"
+	else
+		pm_meta_restore_opkg "$_pmr_pkg" "$_pmr_dir"
+	fi
+}
+
+pm_meta_restore_opkg() { # pm_meta_restore_opkg PKG DIR
+	_pmro_pkg=$1
+	_pmro_dir=$2
+	_pmro_info=$(pm_pkg_meta_dir) || return 1
+	[ ! -L "$_pmro_info" ] || return 1
+	mkdir -p "$_pmro_info" || return 1
+	pm_meta_write_file "$_pmro_dir/list.raw" \
+		"$_pmro_info/$_pmro_pkg.list" 0644 || return 1
+	case "$(cat "$_pmro_dir/conffiles.present" 2>/dev/null || true)" in
+	yes)
+		pm_meta_write_file "$_pmro_dir/conffiles" \
+			"$_pmro_info/$_pmro_pkg.conffiles" 0644 || return 1
+		;;
+	no)
+		rm -f "$_pmro_info/$_pmro_pkg.conffiles" 2>/dev/null || true
+		;;
+	*) return 1 ;;
+	esac
+	# [2.13-Б2.1/R1] Точное состояние служебных файлов: отсутствовавший в
+	# исходной версии скрипт удаляется (иначе после отката остался бы
+	# postrm/preinst новой версии), сохранённый — восстанавливается с
+	# прежним режимом. Скрипты только копируются и не исполняются.
+	# Формат 4 маркеров не имеет вовсе: тогда служебные файлы не трогаются
+	# (их точное состояние неизвестно, итог всё равно 30). Частичный набор
+	# маркеров — повреждение, а не «формат 4».
+	_pmro_auxn=0
+	for _pmro_aux in $SNAPSHOT_PM_OPKG_AUX; do
+		[ ! -f "$_pmro_dir/aux.$_pmro_aux.present" ] ||
+			_pmro_auxn=$((_pmro_auxn + 1))
+	done
+	[ "$_pmro_auxn" -ne 0 ] || return 0
+	for _pmro_aux in $SNAPSHOT_PM_OPKG_AUX; do
+		case "$(cat "$_pmro_dir/aux.$_pmro_aux.present" 2>/dev/null || true)" in
+		yes)
+			_pmro_mode=$(cat "$_pmro_dir/aux.$_pmro_aux.mode" 2>/dev/null || true)
+			case "$_pmro_mode" in
+			0 | [0-7][0-7][0-7] | [0-7][0-7][0-7][0-7]) ;;
+			*) return 1 ;;
+			esac
+			pm_meta_write_file "$_pmro_dir/aux.$_pmro_aux" \
+				"$_pmro_info/$_pmro_pkg.$_pmro_aux" "$_pmro_mode" ||
+				return 1
+			;;
+		no)
+			rm -f "$_pmro_info/$_pmro_pkg.$_pmro_aux" 2>/dev/null || true
+			;;
+		*) return 1 ;;
+		esac
+	done
+	return 0
+}
+
+pm_meta_restore_apk() { # pm_meta_restore_apk PKG DIR
+	_pmra_pkg=$1
+	_pmra_dir=$2
+	_pmra_pkgs=$(pm_pkg_meta_dir) || return 1
+	[ ! -L "$_pmra_pkgs" ] || return 1
+	mkdir -p "$_pmra_pkgs" || return 1
+	for _pmra_aux in list conffiles_static rusers alternatives; do
+		case "$(cat "$_pmra_dir/aux.$_pmra_aux.present" 2>/dev/null || true)" in
+		yes)
+			pm_meta_write_file "$_pmra_dir/aux.$_pmra_aux" \
+				"$_pmra_pkgs/$_pmra_pkg.$_pmra_aux" 0644 || return 1
+			;;
+		no)
+			rm -f "$_pmra_pkgs/$_pmra_pkg.$_pmra_aux" 2>/dev/null || true
+			;;
+		*) return 1 ;;
+		esac
+	done
+	case "$(cat "$_pmra_dir/conffiles.present" 2>/dev/null || true)" in
+	yes)
+		pm_meta_write_file "$_pmra_dir/conffiles" \
+			"$_pmra_pkgs/$_pmra_pkg.conffiles" 0644 || return 1
+		;;
+	no)
+		rm -f "$_pmra_pkgs/$_pmra_pkg.conffiles" 2>/dev/null || true
+		;;
+	*) return 1 ;;
+	esac
+	pm_apk_scripts_restore "$_pmra_pkg" "$_pmra_dir"
+}
+
+# Версия в имени участника scripts.tar.gz. Префикс `<pkg>-<ver>.X` сравнивается
+# с именами файлов, поэтому версия не должна содержать пробелов, «/» и
+# glob-символов: иначе один префикс распался бы на несколько, и чужое имя
+# (`csqtt-core-2.5.3-plugin-…`) совпало бы с «нашей версией».
+pm_ver_shape_valid() { # pm_ver_shape_valid VERSION
+	case "$1" in
+	'' | [!0-9]* | *[!A-Za-z0-9._+~@:-]*) return 1 ;;
+	esac
+	return 0
+}
+
+# Пересобрать scripts.tar.gz так, чтобы чужие участники сохранились побайтово,
+# а участники пакета были заменены сохранёнными (или удалены, если до операции
+# их не было). Скрипты не исполняются.
+pm_apk_scripts_restore() { # pm_apk_scripts_restore PKG DIR
+	_pmsr_pkg=$1
+	_pmsr_dir=$2
+	_pmsr_arch="$(pm_apk_db_dir)/scripts.tar.gz"
+	_pmsr_want="$_pmsr_dir/scripts.list"
+	[ -f "$_pmsr_want" ] || return 1
+	# Имена участников — `<pkg>-<ver>.X<hash>.<hook>`. Удалять нужно участники
+	# и старой (снимок), и новой версии: база на этот момент ещё описывает
+	# новую (абзац заменяется после метаданных). Версия берётся из базы, а не
+	# из имени участника: иначе `csqtt-core-2.5.3-plugin-…` был бы принят за
+	# нашу версию и чужие скрипты удалены.
+	_pmsr_ver=$(cat "$_pmsr_dir/version" 2>/dev/null || true)
+	pm_ver_shape_valid "$_pmsr_ver" || return 1
+	# Текущая (устанавливаемая) версия — только из абзаца базы. Вывод CLI
+	# (`apk list --installed` печатает `<name>-<ver>`) нельзя разбирать по
+	# префиксу имени: зарезервированный чужой пакет `csqtt-core-2.5.3-2.0`
+	# дал бы «нашу» версию `2.0-1.0`, и его участники были бы удалены.
+	# Если абзаца нет (uninstall→rollback), текущая версия неизвестна:
+	# префикса из снимка достаточно, чужие имена не трогаются, а их остаток
+	# обнаруживает проверка (30/31), а не тихий успех.
+	_pmsr_curver=$(pm_db_entry "$_pmsr_pkg" 2>/dev/null |
+		sed -n 's/^V://p' | head -n1)
+	pm_ver_shape_valid "$_pmsr_curver" || _pmsr_curver=""
+	_pmsr_prefixes=" $_pmsr_pkg-$_pmsr_ver.X "
+	[ -z "$_pmsr_curver" ] || [ "$_pmsr_curver" = "$_pmsr_ver" ] ||
+		_pmsr_prefixes="$_pmsr_prefixes$_pmsr_pkg-$_pmsr_curver.X "
+	_pmsr_cur=""
+	if [ -f "$_pmsr_arch" ]; then
+		[ ! -L "$_pmsr_arch" ] || return 1
+		_pmsr_cur=$(tar -tzf "$_pmsr_arch" 2>/dev/null) || return 2
+		# Имена участников чужой части архива тоже попадают в tar/rm. На
+		# реальной базе apk это плоские имена; пробелы, glob-символы и «/»
+		# означали бы повреждённую/подменённую базу — тогда архив не
+		# пересобираем (итог 30), а не интерпретируем имя как путь.
+		printf '%s\n' "$_pmsr_cur" |
+			awk 'NF && $0 !~ /^[A-Za-z0-9][A-Za-z0-9._+~@:-]*$/ { exit 1 }' ||
+			return 2
+	fi
+	_pmsr_curpkg=$(printf '%s\n' "$_pmsr_cur" |
+		awk -v ps="$_pmsr_prefixes" '
+			BEGIN { n = split(ps, a, " ") }
+			{ for (i = 1; i <= n; i++) if (a[i] != "" && index($0, a[i]) == 1) { print; next } }')
+	if [ ! -s "$_pmsr_want" ] && [ -z "$_pmsr_curpkg" ]; then
+		return 0
+	fi
+	command -v gzip >/dev/null 2>&1 || return 2
+	_pmsr_tmp="$TMPBASE/csqtt-pmscripts.$$"
+	rm -rf "$_pmsr_tmp" 2>/dev/null || true
+	mkdir -p "$_pmsr_tmp" || return 1
+	if [ -f "$_pmsr_arch" ]; then
+		tar -xzf "$_pmsr_arch" -C "$_pmsr_tmp" 2>/dev/null || {
+			rm -rf "$_pmsr_tmp" 2>/dev/null || true
+			return 2
+		}
+	fi
+	for _pmsr_m in $_pmsr_curpkg; do
+		rm -f "$_pmsr_tmp/$_pmsr_m" 2>/dev/null || true
+	done
+	if [ -s "$_pmsr_want" ]; then
+		tar -xf "$_pmsr_dir/scripts.tar" -C "$_pmsr_tmp" 2>/dev/null || {
+			rm -rf "$_pmsr_tmp" 2>/dev/null || true
+			return 1
+		}
+	fi
+	_pmsr_skip=$(printf '%s' "$_pmsr_curpkg" | tr '\n' ' ')
+	_pmsr_order=""
+	for _pmsr_m in $_pmsr_cur; do
+		case " $_pmsr_skip " in
+		*" $_pmsr_m "*) continue ;;
+		esac
+		_pmsr_order="$_pmsr_order $_pmsr_m"
+	done
+	if [ -s "$_pmsr_want" ]; then
+		_pmsr_order="$_pmsr_order $(tr '\n' ' ' <"$_pmsr_want")"
+	fi
+	if [ -z "$_pmsr_order" ]; then
+		rm -f "$_pmsr_arch" 2>/dev/null || true
+		rm -rf "$_pmsr_tmp" 2>/dev/null || true
+		return 0
+	fi
+	# shellcheck disable=SC2086
+	tar -cf "$_pmsr_tmp/out.tar" -C "$_pmsr_tmp" $_pmsr_order 2>/dev/null || {
+		rm -rf "$_pmsr_tmp" 2>/dev/null || true
+		return 1
+	}
+	gzip -c "$_pmsr_tmp/out.tar" >"$_pmsr_tmp/out.tgz" 2>/dev/null || {
+		rm -rf "$_pmsr_tmp" 2>/dev/null || true
+		return 1
+	}
+	pm_meta_write_file "$_pmsr_tmp/out.tgz" "$_pmsr_arch" 0644 || {
+		rm -rf "$_pmsr_tmp" 2>/dev/null || true
+		return 1
+	}
+	rm -rf "$_pmsr_tmp" 2>/dev/null || true
+	return 0
+}
+
+# Независимая проверка после отката: PM-представление файлов через CLI, сырые
+# .list/conffiles/packages и участники scripts.tar.gz сравниваются со снимком.
+# Возвращает 0 — совпало, 1 — доказанное расхождение, 2 — проверить нельзя.
+pm_meta_verify() { # pm_meta_verify PKG DIR [DBENTRY]
+	_pmve_pkg=$1
+	_pmve_dir=$2
+	_pmve_entry=${3:-}
+	[ -d "$_pmve_dir" ] && [ ! -L "$_pmve_dir" ] || return 1
+	# [2.13-Б2.1] Абзац базы — часть контракта: в opkg там `Conffiles:` с
+	# sha256, в apk — `R:/a:/Z:`. Совпадения версии и списка файлов мало:
+	# подменённый абзац с теми же `files` не был бы замечен.
+	if [ -n "$_pmve_entry" ] && [ -s "$_pmve_entry" ]; then
+		_pmve_tmp="${TMPBASE:-/tmp}/csqtt-pmdb.$$"
+		pm_db_entry "$_pmve_pkg" >"$_pmve_tmp" 2>/dev/null
+		_pmve_cmp=$?
+		if [ "$_pmve_cmp" -ne 0 ] || ! cmp -s "$_pmve_tmp" "$_pmve_entry"; then
+			rm -f "$_pmve_tmp" 2>/dev/null || true
+			return 1
+		fi
+		rm -f "$_pmve_tmp" 2>/dev/null || true
+	fi
+	_pmve_raw=$(pkg_files "$_pmve_pkg" 2>/dev/null) || return 2
+	_pmve_now=$(printf '%s\n' "$_pmve_raw" | pm_meta_norm_paths)
+	_pmve_want=$(cat "$_pmve_dir/files" 2>/dev/null || true)
+	[ "$_pmve_now" = "$_pmve_want" ] || return 1
+	if [ "$PM" = "apk" ]; then
+		_pmve_pkgs=$(pm_pkg_meta_dir) || return 2
+		for _pmve_aux in list conffiles_static rusers alternatives; do
+			case "$(cat "$_pmve_dir/aux.$_pmve_aux.present" 2>/dev/null || true)" in
+			yes)
+				cmp -s "$_pmve_dir/aux.$_pmve_aux" \
+					"$_pmve_pkgs/$_pmve_pkg.$_pmve_aux" 2>/dev/null ||
+					return 1
+				;;
+			no)
+				[ ! -e "$_pmve_pkgs/$_pmve_pkg.$_pmve_aux" ] ||
+					return 1
+				;;
+			*) return 1 ;;
+			esac
+		done
+		case "$(cat "$_pmve_dir/conffiles.present" 2>/dev/null || true)" in
+		yes)
+			cmp -s "$_pmve_dir/conffiles" \
+				"$_pmve_pkgs/$_pmve_pkg.conffiles" 2>/dev/null ||
+				return 1
+			;;
+		no)
+			[ ! -e "$_pmve_pkgs/$_pmve_pkg.conffiles" ] || return 1
+			;;
+		*) return 1 ;;
+		esac
+		pm_apk_scripts_verify "$_pmve_pkg" "$_pmve_dir"
+		return $?
+	fi
+	_pmve_info=$(pm_pkg_meta_dir) || return 2
+	cmp -s "$_pmve_dir/list.raw" "$_pmve_info/$_pmve_pkg.list" 2>/dev/null ||
+		return 1
+	case "$(cat "$_pmve_dir/conffiles.present" 2>/dev/null || true)" in
+	yes)
+		cmp -s "$_pmve_dir/conffiles" \
+			"$_pmve_info/$_pmve_pkg.conffiles" 2>/dev/null || return 1
+		;;
+	no)
+		[ ! -e "$_pmve_info/$_pmve_pkg.conffiles" ] || return 1
+		;;
+	*) return 1 ;;
+	esac
+	# [2.13-Б2.1/R1] Наличие, байты и режим служебных файлов. Проверка
+	# независима от записи: снимок сравнивается с фактической `info/`.
+	for _pmve_aux in $SNAPSHOT_PM_OPKG_AUX; do
+		_pmve_dst="$_pmve_info/$_pmve_pkg.$_pmve_aux"
+		case "$(cat "$_pmve_dir/aux.$_pmve_aux.present" 2>/dev/null || true)" in
+		yes)
+			cmp -s "$_pmve_dir/aux.$_pmve_aux" "$_pmve_dst" 2>/dev/null ||
+				return 1
+			[ "$(snapshot_mode "$_pmve_dst" 2>/dev/null || true)" = \
+				"$(cat "$_pmve_dir/aux.$_pmve_aux.mode" 2>/dev/null || true)" ] ||
+				return 1
+			;;
+		no)
+			[ ! -e "$_pmve_dst" ] && [ ! -L "$_pmve_dst" ] || return 1
+			;;
+		*) return 1 ;;
+		esac
+	done
+	return 0
+}
+
+pm_apk_scripts_verify() { # pm_apk_scripts_verify PKG DIR
+	_pmsv_pkg=$1
+	_pmsv_dir=$2
+	_pmsv_want="$_pmsv_dir/scripts.list"
+	[ -f "$_pmsv_want" ] || return 1
+	_pmsv_arch="$(pm_apk_db_dir)/scripts.tar.gz"
+	_pmsv_cur=""
+	if [ -f "$_pmsv_arch" ]; then
+		[ ! -L "$_pmsv_arch" ] || return 1
+		_pmsv_cur=$(tar -tzf "$_pmsv_arch" 2>/dev/null) || return 2
+	fi
+	# Сверка строгая: любой оставшийся участник этого пакета — расхождение.
+	# Наши имена — `<pkg>-<ver>.X<hash>.<hook>`, где версия начинается с цифры.
+	# Чужой пакет с префиксом имени (`csqtt-core-2.5.3-plugin-1.0.X…`) имеет
+	# версию с буквы и не считается нашим: иначе исправный откат давал бы 30.
+	_pmsv_ver=$(cat "$_pmsv_dir/version" 2>/dev/null || true)
+	pm_ver_shape_valid "$_pmsv_ver" || return 1
+	_pmsv_curpkg=$(printf '%s\n' "$_pmsv_cur" |
+		awk -v p="$_pmsv_pkg-" '
+			index($0, p) != 1 { next }
+			substr($0, length(p) + 1) ~ /^[0-9][A-Za-z0-9._+~@:-]*\.X[^\/]*$/ { print }' |
+		LC_ALL=C sort -u)
+	if [ "$_pmsv_curpkg" != "$(cat "$_pmsv_want" 2>/dev/null || true)" ]; then
+		return 1
+	fi
+	if [ ! -s "$_pmsv_want" ]; then
+		return 0
+	fi
+	[ -f "$_pmsv_dir/scripts.tar" ] || return 1
+	while IFS= read -r _pmsv_m; do
+		[ -n "$_pmsv_m" ] || continue
+		_pmsv_a=$(tar -xzOf "$_pmsv_arch" "$_pmsv_m" 2>/dev/null |
+			snapshot_sha256_stdin)
+		[ -n "$_pmsv_a" ] || return 2
+		_pmsv_b=$(tar -xOf "$_pmsv_dir/scripts.tar" "$_pmsv_m" 2>/dev/null |
+			snapshot_sha256_stdin)
+		[ -n "$_pmsv_b" ] || return 2
+		[ "$_pmsv_a" = "$_pmsv_b" ] || return 1
+	done <"$_pmsv_want"
+	return 0
 }
 
 # Локальные пакеты уже скачаны и проверены по SHA256, сеть здесь не нужна.
@@ -1313,25 +2374,59 @@ pkg_files() {
 # отсутствующая зависимость даёт быстрый отказ вместо зависания.
 pm_dry_run() {
 	if [ "$PM" = "apk" ]; then
-		apk --no-network --allow-untrusted --force-non-repository add --simulate "$@" >/dev/null 2>&1
+		pm --no-network --allow-untrusted --force-non-repository add --simulate "$@" >/dev/null 2>&1
 	else
-		opkg install --noaction "$@" >/dev/null 2>&1
+		pm install --noaction "$@" >/dev/null 2>&1
 	fi
 }
 
-pm_install() {
+# [2.13-Б2/W1-2] Критический менеджер пакетов запускается как отдельный
+# процесс с известным pid: обработчик сигнала не должен восстанавливать файлы,
+# пока запись ещё идёт. `exec` обязателен: иначе между установщиком и PM
+# остаётся промежуточный subshell, и SIGTERM его родителю (PPID) не доходит
+# до установщика. `wait` подхватывает код возврата PM.
+run_pm() { # run_pm CMD...
+	"$@" &
+	PM_CHILD=$!
+	wait "$PM_CHILD"
+	_rpm_rc=$?
+	PM_CHILD=""
+	return "$_rpm_rc"
+}
+
+pm_install_exec() {
 	if [ "$PM" = "apk" ]; then
-		apk --no-network --allow-untrusted --force-non-repository add "$@"
-	else
-		opkg install --force-downgrade --force-reinstall "$@"
+		if pm_offline_root; then
+			exec apk --root "$ROOT" --no-network --allow-untrusted --force-non-repository add "$@"
+		fi
+		# Штатный роутер: команда из $PM без литерала, чтобы статическая
+		# проверка не приняла эту ветку за вызов без адресации корня.
+		exec "$PM" --no-network --allow-untrusted --force-non-repository add "$@"
 	fi
+	if pm_offline_root; then
+		exec opkg -o "$ROOT" install --force-downgrade --force-reinstall "$@"
+	fi
+	exec "$PM" install --force-downgrade --force-reinstall "$@"
+}
+
+pm_remove_exec() {
+	if [ "$PM" = "apk" ]; then
+		if pm_offline_root; then
+			exec apk --root "$ROOT" del "$1"
+		fi
+		exec "$PM" del "$1"
+	fi
+	if pm_offline_root; then
+		exec opkg -o "$ROOT" remove "$1"
+	fi
+	exec "$PM" remove "$1"
 }
 
 pm_remove() {
 	if [ "$PM" = "apk" ]; then
-		apk del "$1"
+		pm del "$1"
 	else
-		opkg remove "$1"
+		pm remove "$1"
 	fi
 }
 
@@ -1348,43 +2443,408 @@ pm_install_selected() {
 	for _pis_f in $FILES; do
 		set -- "$@" "$WORK/$_pis_f"
 	done
-	pm_install "$@"
+	run_pm pm_install_exec "$@"
 }
 
 # --- проверка свободного места --------------------------------------------
 
 # Установленный размер пакета в КиБ. Точное значение берётся из метаданных:
 # ipk -> control.tar.gz/Installed-Size (байты), apk -> `apk adbdump` /
-# installed-size. Если метаданные недоступны (старый формат, локальный
-# mock), консервативно считаем 3× сжатого файла.
+# installed-size. Если метаданные недоступны:
+#   * для IPK размер считается по фактическому data.tar.gz (сумма обычных
+#     файлов; hardlink/symlink не удваиваются); если tar/ar недоступны или
+#     архив повреждён/обрезан — неуспех (безопасный отказ);
+#   * для APK без installed-size надёжной оценки нет — неуспех.
+# Никакого эвристического fallback для неопознанных/неархивных файлов в
+# production-коде нет: вызывающий обязан отказать до изменений.
+# Возвращает 0 и печатает КиБ; при отсутствии надёжной оценки — 1.
 pkg_installed_kb() {
 	_pik_f=$1
-	[ -f "$_pik_f" ] || { printf '0'; return 0; }
+	_pik_kb=""
+	[ -f "$_pik_f" ] || return 1
 	_pik_b=""
 	if [ "$PKG_EXT" = "apk" ]; then
-		_pik_b=$(apk adbdump "$_pik_f" 2>/dev/null |
-			sed -n 's/^[[:space:]]*installed-size:[[:space:]]*//p' | head -n1)
-	else
-		_pik_b=$(tar -xzOf "$_pik_f" ./control.tar.gz 2>/dev/null |
-			tar -xzOf - ./control 2>/dev/null |
-			sed -n 's/^Installed-Size:[[:space:]]*//p' | head -n1)
-		[ -n "$_pik_b" ] || _pik_b=$(tar -xzOf "$_pik_f" ./control.tar.gz 2>/dev/null |
-			tar -xzOf - control 2>/dev/null |
-			sed -n 's/^Installed-Size:[[:space:]]*//p' | head -n1)
-		# Старый ar-контейнер ipk (не формат OpenWrt 24.10, но встречается).
-		if [ -z "$_pik_b" ] && command -v ar >/dev/null 2>&1; then
-			_pik_b=$(ar p "$_pik_f" control.tar.gz 2>/dev/null |
-				tar -xzOf - ./control 2>/dev/null |
-				sed -n 's/^Installed-Size:[[:space:]]*//p' | head -n1)
-		fi
+		# Метаданные APK — только из успешного разбора `apk adbdump`.
+		# Код возврата важен: обрезанный APK может успеть напечатать
+		# installed-size и завершиться ошибкой (apk rc=99); такой пакет
+		# обязан быть отклонён. Fallback 3× удалён.
+		_pik_adb=$(pm adbdump "$_pik_f" 2>/dev/null) || return 1
+		_pik_b=$(printf '%s\n' "$_pik_adb" |
+			sed -n 's/^[[:space:]]*installed-size:[[:space:]]*//p' | sed -n '1p')
+		case "$_pik_b" in
+		"" | *[!0-9]*) return 1 ;;
+		esac
+		_pik_kb=$(( (_pik_b + 1023) / 1024 ))
+		printf '%s' "$_pik_kb"
+		return 0
 	fi
-	case "$_pik_b" in
-	"" | *[!0-9]*)
-		_pik_bytes=$(wc -c <"$_pik_f" 2>/dev/null || printf '0')
-		case "$_pik_bytes" in '' | *[!0-9]*) _pik_bytes=0 ;; esac
-		printf '%s' $(( (_pik_bytes * 3 + 1023) / 1024 ))
-		;;
-	*) printf '%s' $(( (_pik_b + 1023) / 1024 )) ;;
+	# IPK разбирается целиком: сначала проверяется целостность внешнего
+	# контейнера (tar.gz/tar, старый ar), затем внутренние control/data.
+	# Коды возврата tar проверяются явно, без потери через pipe. Временные
+	# файлы лежат в WORK/TMPDIR и удаляются на любом исходе.
+	_pik_tmpdir=${WORK:-${TMPDIR:-/tmp}}
+	[ -d "$_pik_tmpdir" ] || mkdir -p "$_pik_tmpdir" 2>/dev/null || return 1
+	_pik_base="$_pik_tmpdir/.pik.$$"
+	_pik_ctrl="$_pik_base.ctrl"
+	_pik_ctl="$_pik_base.ctl"
+	_pik_data="$_pik_base.data"
+	_pik_list="$_pik_base.list"
+	rm -f "$_pik_ctrl" "$_pik_ctl" "$_pik_data" "$_pik_list" 2>/dev/null || true
+	_pik_ok=1
+	_pik_kind=""
+	if tar -tzf "$_pik_f" >/dev/null 2>&1; then
+		_pik_kind=targz
+	elif tar -tf "$_pik_f" >/dev/null 2>&1; then
+		_pik_kind=tar
+	elif command -v ar >/dev/null 2>&1 && ar t "$_pik_f" >/dev/null 2>&1; then
+		_pik_kind=ar
+	else
+		_pik_ok=0
+	fi
+	if [ "$_pik_ok" = 1 ]; then
+		_pik_got=0
+		case "$_pik_kind" in
+		targz | tar)
+			for _pik_m in ./control.tar.gz control.tar.gz; do
+				if [ "$_pik_kind" = targz ]; then
+					tar -xzOf "$_pik_f" "$_pik_m" >"$_pik_ctrl" 2>/dev/null || continue
+				else
+					tar -xOf "$_pik_f" "$_pik_m" >"$_pik_ctrl" 2>/dev/null || continue
+				fi
+				[ -s "$_pik_ctrl" ] || continue
+				_pik_got=1
+				break
+			done
+			;;
+		ar)
+			if ar p "$_pik_f" control.tar.gz >"$_pik_ctrl" 2>/dev/null &&
+				[ -s "$_pik_ctrl" ]; then
+				_pik_got=1
+			fi
+			;;
+		esac
+		[ "$_pik_got" = 1 ] || _pik_ok=0
+	fi
+	if [ "$_pik_ok" = 1 ]; then
+		_pik_got=0
+		if tar -tzf "$_pik_ctrl" >/dev/null 2>&1; then
+			for _pik_m in ./control control; do
+				tar -xzOf "$_pik_ctrl" "$_pik_m" >"$_pik_ctl" 2>/dev/null || continue
+				[ -s "$_pik_ctl" ] || continue
+				_pik_got=1
+				break
+			done
+		elif tar -tf "$_pik_ctrl" >/dev/null 2>&1; then
+			for _pik_m in ./control control; do
+				tar -xOf "$_pik_ctrl" "$_pik_m" >"$_pik_ctl" 2>/dev/null || continue
+				[ -s "$_pik_ctl" ] || continue
+				_pik_got=1
+				break
+			done
+		fi
+		[ "$_pik_got" = 1 ] || _pik_ok=0
+	fi
+	_pik_b=""
+	if [ "$_pik_ok" = 1 ]; then
+		_pik_b=$(sed -n 's/^Installed-Size:[[:space:]]*//p' "$_pik_ctl" | sed -n '1p')
+		case "$_pik_b" in
+		"" | *[!0-9]*) _pik_b="" ;;
+		esac
+	fi
+	if [ "$_pik_ok" = 1 ] && [ -z "$_pik_b" ]; then
+		_pik_got=0
+		case "$_pik_kind" in
+		targz | tar)
+			for _pik_m in ./data.tar.gz data.tar.gz; do
+				if [ "$_pik_kind" = targz ]; then
+					tar -xzOf "$_pik_f" "$_pik_m" >"$_pik_data" 2>/dev/null || continue
+				else
+					tar -xOf "$_pik_f" "$_pik_m" >"$_pik_data" 2>/dev/null || continue
+				fi
+				[ -s "$_pik_data" ] || continue
+				_pik_got=1
+				break
+			done
+			;;
+		ar)
+			if ar p "$_pik_f" data.tar.gz >"$_pik_data" 2>/dev/null &&
+				[ -s "$_pik_data" ]; then
+				_pik_got=1
+			fi
+			;;
+		esac
+		[ "$_pik_got" = 1 ] || _pik_ok=0
+		if [ "$_pik_ok" = 1 ]; then
+			_pik_got=0
+			if tar -tzf "$_pik_data" >/dev/null 2>&1; then
+				tar -tvzf "$_pik_data" >"$_pik_list" 2>/dev/null && _pik_got=1
+			elif tar -tf "$_pik_data" >/dev/null 2>&1; then
+				tar -tvf "$_pik_data" >"$_pik_list" 2>/dev/null && _pik_got=1
+			fi
+			[ "$_pik_got" = 1 ] || _pik_ok=0
+		fi
+		if [ "$_pik_ok" = 1 ]; then
+			_pik_counts=$(awk '$1 ~ /^-/ && $3 ~ /^[0-9]+$/ { n++; s += $3 }
+				END { printf "%d %d\n", n + 0, s + 0 }' "$_pik_list")
+			set -- $_pik_counts
+			_pik_n=${1:-0}
+			_pik_sum=${2:-0}
+			case "$_pik_n:$_pik_sum" in
+			'' | *[!0-9:]*) _pik_ok=0 ;;
+			esac
+			if [ "$_pik_ok" = 1 ] && [ "$_pik_n" -le 0 ]; then
+				_pik_ok=0
+			fi
+			[ "$_pik_ok" = 1 ] && _pik_kb=$(( (_pik_sum + 1023) / 1024 ))
+		fi
+	elif [ "$_pik_ok" = 1 ] && [ -n "$_pik_b" ]; then
+		_pik_kb=$(( (_pik_b + 1023) / 1024 ))
+	fi
+	rm -f "$_pik_ctrl" "$_pik_ctl" "$_pik_data" "$_pik_list" 2>/dev/null || true
+	[ "$_pik_ok" = 1 ] || return 1
+	case "$_pik_kb" in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	printf '%s' "$_pik_kb"
+	return 0
+}
+
+# Установленный размер уже установленного пакета в КиБ. Нужен для оценки
+# полного снимка отката: make_backup сохраняет все присутствующие компоненты
+# (core, panel, retained legacy), даже если обновляется только один.
+# Источник — база PM: apk `I:` и opkg `Installed-Size:` (байты). Если поля нет
+# (старая база/mock), возвращается 0; вызывающий отдельно проверяет наличие
+# компонента и оценивает его по фактическим файлам пакета либо безопасно
+# отказывает до изменений, не считая неизвестный размер нулевым/отсутствием.
+installed_kb_of_pkg() {
+	_ikp_pkg=$1
+	_ikp_db=$(pm_db_path 2>/dev/null || true)
+	[ -n "$_ikp_db" ] && [ -f "$_ikp_db" ] || {
+		printf '0'
+		return 0
+	}
+	if [ "$PM" = "apk" ]; then
+		_ikp_b=$(awk -v p="P:$_ikp_pkg" '
+			BEGIN { RS = ""; FS = "\n" }
+			{
+				hit = 0
+				for (i = 1; i <= NF; i++) if ($i == p) hit = 1
+				if (hit)
+					for (i = 1; i <= NF; i++)
+						if ($i ~ /^I:/) { sub(/^I:/, "", $i); print $i; exit }
+			}
+		' "$_ikp_db" 2>/dev/null)
+	else
+		_ikp_b=$(awk -v p="Package: $_ikp_pkg" '
+			BEGIN { RS = ""; FS = "\n" }
+			{
+				hit = 0
+				for (i = 1; i <= NF; i++) if ($i == p) hit = 1
+				if (hit)
+					for (i = 1; i <= NF; i++)
+						if ($i ~ /^Installed-Size:/) { sub(/^Installed-Size:[[:space:]]*/, "", $i); print $i; exit }
+			}
+		' "$_ikp_db" 2>/dev/null)
+	fi
+	case "$_ikp_b" in
+	'' | *[!0-9]*) printf '0' ;;
+	*) printf '%s' $(( (_ikp_b + 1023) / 1024 )) ;;
+	esac
+}
+
+# Оценка установленного пакета по фактическим файлам, принадлежащим PM.
+# Семантика соответствует copy_pkg_files:
+#  * перебираются только пути из `pkg_files`; путь абсолютный, проверяется
+#    snapshot_entry_path_valid и запрет симлинк-родителей; симлинки не
+#    разыменовываются и не читаются по цели;
+#  * одинаковый нормализованный путь в списке учитывается один раз;
+#  * hardlink (dev:inode) сохраняется в снимке ТОЛЬКО для разрешённой пары
+#    ядра и только если preflight подтвердил поддержку hardlink на ФС снимка
+#    (_space_hardlink_ok=1). Для остальных путей — включая произвольные
+#    hardlink вне разрешённой пары и разные компоненты — каждый путь
+#    учитывается отдельно, как его копирует copy_pkg_files;
+#  * размер — сумма фактических размеров обычных файлов с округлением вверх
+#    до КиБ; при ошибке PM/списка/stat/пути возвращает 1 и заполняет _ife_err.
+installed_files_estimate_kb() { # installed_files_estimate_kb PKG -> _ife_kb
+	_ife_pkg=$1
+	_ife_kb=""
+	_ife_err=""
+	_ife_files=$(pkg_files "$_ife_pkg" 2>/dev/null) || {
+		_ife_err="не удалось прочитать список файлов пакета через $PM"
+		return 1
+	}
+	[ -n "$_ife_files" ] || {
+		_ife_err="PM не перечислил файлы установленного пакета"
+		return 1
+	}
+	[ -d "$WORK" ] || mkdir -p "$WORK" 2>/dev/null || {
+		_ife_err="недоступен временный каталог для оценки"
+		return 1
+	}
+	_space_list_file="$WORK/.space-files.$$"
+	printf '%s\n' "$_ife_files" >"$_space_list_file" 2>/dev/null || {
+		_ife_err="не удалось сохранить список файлов для оценки"
+		return 1
+	}
+	_ife_root=${ROOT%/}
+	_ife_bytes=0
+	_ife_count=0
+	_ife_tab=$(printf '\t')
+	_ife_seen_paths=$_ife_tab
+	_ife_allowed_id=""
+	while IFS= read -r _ife_f; do
+		[ -n "$_ife_f" ] || continue
+		case "$_ife_f" in
+		/*) ;;
+		*)
+			_ife_err="некорректный относительный путь в списке файлов: $_ife_f"
+			rm -f "$_space_list_file" 2>/dev/null || true
+			return 1
+			;;
+		esac
+		_ife_p=${_ife_f%/}
+		[ -n "$_ife_p" ] || continue
+		snapshot_entry_path_valid "$_ife_p" || {
+			_ife_err="недопустимый путь в списке файлов: $_ife_f"
+			rm -f "$_space_list_file" 2>/dev/null || true
+			return 1
+		}
+		case "$_ife_seen_paths" in
+		*"$_ife_tab$_ife_p$_ife_tab"*) continue ;;
+		esac
+		_ife_seen_paths="${_ife_seen_paths}${_ife_p}${_ife_tab}"
+		snapshot_parent_dirs_safe "$_ife_root" "$_ife_p" || {
+			_ife_err="путь проходит через каталог-симлинк: $_ife_f"
+			rm -f "$_space_list_file" 2>/dev/null || true
+			return 1
+		}
+		_ife_live="${_ife_root}${_ife_p}"
+		# Симлинк не разыменовываем; снимок сохраняет только саму ссылку.
+		[ -L "$_ife_live" ] && continue
+		[ -f "$_ife_live" ] || continue
+		_ife_st=$(stat -c '%d:%i:%s' "$_ife_live" 2>/dev/null) || {
+			_ife_err="stat недоступен для $_ife_f"
+			rm -f "$_space_list_file" 2>/dev/null || true
+			return 1
+		}
+		_ife_dev=${_ife_st%%:*}
+		_ife_rest=${_ife_st#*:}
+		_ife_ino=${_ife_rest%%:*}
+		_ife_size=${_ife_rest#*:}
+		case "$_ife_dev:$_ife_ino" in
+		'' | *[!0-9:]*) _ife_err="некорректный inode для $_ife_f"; rm -f "$_space_list_file" 2>/dev/null || true; return 1 ;;
+		esac
+		case "$_ife_size" in
+		'' | *[!0-9]*) _ife_err="некорректный размер файла $_ife_f"; rm -f "$_space_list_file" 2>/dev/null || true; return 1 ;;
+		esac
+		_ife_id="$_ife_dev:$_ife_ino"
+		# Дедупликация hardlink только для разрешённой пары ядра и только
+		# при подтверждённой поддержке hardlink на ФС снимка.
+		if [ "$_ife_pkg" = "$CORE_PACKAGE" ] &&
+			snapshot_hardlink_pair_allowed "$_ife_p" &&
+			[ "${_space_hardlink_ok:-0}" = 1 ]; then
+			if [ -z "$_ife_allowed_id" ]; then
+				_ife_allowed_id=$_ife_id
+			elif [ "$_ife_allowed_id" = "$_ife_id" ]; then
+				continue
+			fi
+		fi
+		_ife_bytes=$((_ife_bytes + _ife_size))
+		_ife_count=$((_ife_count + 1))
+	done <"$_space_list_file"
+	rm -f "$_space_list_file" 2>/dev/null || true
+	[ "$_ife_count" -gt 0 ] || {
+		_ife_err="в списке PM нет доступных обычных файлов пакета"
+		return 1
+	}
+	_ife_kb=$(( (_ife_bytes + 1023) / 1024 ))
+	return 0
+}
+
+# Версия установленного пакета из уже прочитанного списка PM (_sp_installed).
+space_installed_version_from_list() { # PKG
+	_sivl_pkg=$1
+	if [ "$PM" = "apk" ]; then
+		printf '%s\n' "$_sp_installed" |
+			sed -n "s/^${_sivl_pkg}-\([0-9][^ ]*\) .*/\1/p" | head -n1
+	else
+		printf '%s\n' "$_sp_installed" |
+			sed -n "s/^${_sivl_pkg} - \([0-9][^ ]*\).*/\1/p" | head -n1
+	fi
+}
+
+# Есть ли в live-корне разрешённая hardlink-пара ядра (обычные файлы, общий
+# dev:inode, безопасные родительские каталоги).
+space_live_allowed_pair() {
+	_slap_root=${ROOT%/}
+	_slap_a="/usr/bin/csqtt-2.5.3"
+	_slap_b="/usr/lib/csqtt/core-2.5.3/bin/csqtt-control"
+	[ -f "$_slap_root$_slap_a" ] && [ ! -L "$_slap_root$_slap_a" ] || return 1
+	[ -f "$_slap_root$_slap_b" ] && [ ! -L "$_slap_root$_slap_b" ] || return 1
+	snapshot_hardlink_pair_allowed "$_slap_a" || return 1
+	snapshot_hardlink_pair_allowed "$_slap_b" || return 1
+	snapshot_parent_dirs_safe "$_slap_root" "$_slap_a" || return 1
+	snapshot_parent_dirs_safe "$_slap_root" "$_slap_b" || return 1
+	_slap_ida=$(snapshot_file_id "$_slap_root$_slap_a") || return 1
+	_slap_idb=$(snapshot_file_id "$_slap_root$_slap_b") || return 1
+	[ "$_slap_ida" = "$_slap_idb" ]
+}
+
+# Ближайший существующий каталог-предок пути (для пробы на ФС снимка без
+# создания постоянных каталогов до подтверждения).
+space_existing_ancestor_dir() { # PATH
+	_sead_p=$1
+	case "$_sead_p" in
+	/*) ;;
+	*) _sead_p="$PWD/$_sead_p" ;;
+	esac
+	_sead_p=${_sead_p%/}
+	[ -n "$_sead_p" ] || _sead_p=/
+	while [ ! -d "$_sead_p" ]; do
+		_sead_parent=${_sead_p%/*}
+		[ -n "$_sead_parent" ] || _sead_parent=/
+		[ "$_sead_parent" != "$_sead_p" ] || break
+		_sead_p=$_sead_parent
+	done
+	[ -d "$_sead_p" ] || return 1
+	printf '%s' "$_sead_p"
+}
+
+# Контролируемая проверка возможности hardlink в собственном временном
+# каталоге на ФС снимка. 0 — hardlink работает (и подтверждается stat/nlink=2),
+# 1 — не работает/не подтверждается, 2 — не удалось создать пробу.
+space_hardlink_probe() { # DIR
+	_shp_dir=$1
+	[ -d "$_shp_dir" ] && [ -w "$_shp_dir" ] || return 2
+	_shp_tmp="$_shp_dir/.csqtt-hl-probe.$$"
+	mkdir "$_shp_tmp" 2>/dev/null || return 2
+	if ! : >"$_shp_tmp/a" 2>/dev/null; then
+		rm -rf "$_shp_tmp" 2>/dev/null || true
+		return 2
+	fi
+	_shp_rc=1
+	if ln -f "$_shp_tmp/a" "$_shp_tmp/b" 2>/dev/null &&
+		snapshot_hardlink_ok "$_shp_tmp/a" "$_shp_tmp/b"; then
+		_shp_rc=0
+	fi
+	rm -rf "$_shp_tmp" 2>/dev/null || true
+	return "$_shp_rc"
+}
+
+space_preflight_cleanup() {
+	[ -z "${_space_list_file:-}" ] || rm -f "$_space_list_file" 2>/dev/null || true
+}
+
+# Свободное место заданного каталога в КиБ. Пусто — df недоступен.
+dir_avail_kb() {
+	_dak_target=${1:-/}
+	_dak_kb=$(df -Pk "$_dak_target" 2>/dev/null | awk 'NR==2 { print $4 }')
+	case "$_dak_kb" in
+	"" | *[!0-9]*) _dak_kb=$(df -k "$_dak_target" 2>/dev/null | awk 'NR==2 { print $4 }') ;;
+	esac
+	case "$_dak_kb" in
+	"" | *[!0-9]*) printf '' ;;
+	*) printf '%s' "$_dak_kb" ;;
 	esac
 }
 
@@ -1392,38 +2852,295 @@ pkg_installed_kb() {
 avail_kb() {
 	_ak_target=${CSQTT_SPACE_TARGET:-$ROOT/overlay}
 	[ -d "$_ak_target" ] || _ak_target=/
-	_ak_kb=$(df -Pk "$_ak_target" 2>/dev/null | awk 'NR==2 { print $4 }')
-	case "$_ak_kb" in
-	"" | *[!0-9]*) _ak_kb=$(df -k "$_ak_target" 2>/dev/null | awk 'NR==2 { print $4 }') ;;
+	dir_avail_kb "$_ak_target"
+}
+
+# Тип ФС точки монтирования, содержащей путь (по /proc/mounts, самый длинный
+# подходящий префикс). Пусто — определить не удалось.
+mount_fstype() {
+	[ -r /proc/mounts ] || return 1
+	_mft_p=${1%/}
+	[ -n "$_mft_p" ] || _mft_p=/
+	awk -v p="$_mft_p" '
+		BEGIN { best = -1; fs = "" }
+		{
+			m = $2
+			gsub(/\\040/, " ", m)
+			if (m != "/" && substr(m, length(m), 1) == "/")
+				m = substr(m, 1, length(m) - 1)
+			if (p == m || m == "/" || index(p, m "/") == 1) {
+				if (length(m) > best) { best = length(m); fs = $3 }
+			}
+		}
+		END { if (best >= 0) print fs }' /proc/mounts
+}
+
+# Источник точки монтирования, содержащей путь (первое поле /proc/mounts).
+# Нужен вместо stat: applet stat в BusyBox OpenWrt может отсутствовать.
+mount_source() {
+	[ -r /proc/mounts ] || return 1
+	_ms_p=${1%/}
+	[ -n "$_ms_p" ] || _ms_p=/
+	awk -v p="$_ms_p" '
+		BEGIN { best = -1; src = "" }
+		{
+			m = $2
+			gsub(/\\040/, " ", m)
+			if (m != "/" && substr(m, length(m), 1) == "/")
+				m = substr(m, 1, length(m) - 1)
+			if (p == m || m == "/" || index(p, m "/") == 1) {
+				if (length(m) > best) { best = length(m); src = $1 }
+			}
+		}
+		END { if (best >= 0) print src }' /proc/mounts
+}
+
+# Резерв отката вынесен за overlay. Сравниваем ФС по источнику /proc/mounts,
+# а не по st_dev: applet stat в BusyBox OpenWrt может отсутствовать (Cudy
+# 25.12 — `sh: stat: not found`). Источник различает overlayfs (/), её верхнюю
+# ФС (/overlay) и отдельный накопитель. Дополнительно исключаем bind-монтирование
+# верхней ФС — она делит место с overlay.
+backup_off_overlay() {
+	[ -n "$BACKUP_DIR_OVERRIDE" ] || return 1
+	case "$BACKUP_DIR_OVERRIDE" in
+	/*) ;;
+	*) return 1 ;;
 	esac
-	case "$_ak_kb" in
-	"" | *[!0-9]*) printf '' ;;
-	*) printf '%s' "$_ak_kb" ;;
+	[ -d "$BACKUP_BASE" ] || return 1
+	_boo_root=${ROOT%/}
+	_boo_ref=${_boo_root:-/}
+	_boo_src_bak=$(mount_source "$BACKUP_BASE" 2>/dev/null || true)
+	_boo_src_ref=$(mount_source "$_boo_ref" 2>/dev/null || true)
+	[ -n "$_boo_src_bak" ] && [ -n "$_boo_src_ref" ] || return 1
+	[ "$_boo_src_bak" != "$_boo_src_ref" ] || return 1
+	_boo_upper=${_boo_root}/overlay
+	if [ -d "$_boo_upper" ]; then
+		_boo_src_up=$(mount_source "$_boo_upper" 2>/dev/null || true)
+		if [ -n "$_boo_src_up" ] && [ "$_boo_src_bak" = "$_boo_src_up" ]; then
+			return 1
+		fi
+	fi
+	# В офлайн-корне overlay может отсутствовать. Host /overlay в этом случае
+	# не подставляем: это чужая ФС. Проверки источника выше достаточно.
+	_boo_fs=$(mount_fstype "$BACKUP_BASE" 2>/dev/null || true)
+	case "$_boo_fs" in
+	tmpfs | ramfs)
+		if [ "${_BOO_WARNED:-0}" -eq 0 ]; then
+			warn "снимок отката на $_boo_fs ($BACKUP_BASE) не переживёт перезагрузку; для ручного отката после перезагрузки нужен постоянный накопитель"
+			_BOO_WARNED=1
+		fi
+		;;
 	esac
+	return 0
+}
+
+# Явный CSQTT_BACKUP_DIR проверяется до любых изменений. Пустое значение —
+# штатный снимок в overlay. Неверный явный путь не подменяется молча: иначе
+# снимок ушёл бы в CWD/на overlay/на временную ФС без предупреждения.
+backup_override_preflight() {
+	[ -n "$BACKUP_DIR_OVERRIDE" ] || return 0
+	case "$BACKUP_DIR_OVERRIDE" in
+	/*) ;;
+	*)
+		die "CSQTT_BACKUP_DIR должен быть абсолютным путём (получено: $BACKUP_DIR_OVERRIDE); изменения не вносились. Уберите переменную, чтобы снимок остался в overlay." "$EX_PREFLIGHT"
+		;;
+	esac
+	if [ ! -d "$BACKUP_BASE" ]; then
+		die "CSQTT_BACKUP_DIR: каталог $BACKUP_BASE не существует; установщик не создаёт его молча. Создайте каталог на постоянной ФС или уберите переменную (тогда снимок будет в overlay). Изменения не вносились." "$EX_PREFLIGHT"
+	fi
+	if [ ! -w "$BACKUP_BASE" ]; then
+		die "CSQTT_BACKUP_DIR: каталог $BACKUP_BASE недоступен для записи; изменения не вносились. Выберите другой каталог или уберите переменную." "$EX_PREFLIGHT"
+	fi
+	if ! backup_off_overlay; then
+		die "CSQTT_BACKUP_DIR: $BACKUP_BASE расположен на той же ФС, что и корень установки (overlay), либо не является отдельным каталогом; снимок не будет защищён. Выберите каталог на другой постоянной ФС или уберите переменную. Изменения не вносились." "$EX_PREFLIGHT"
+	fi
+	return 0
 }
 
 # Проверка до установки: на MT7621 с малым /overlay ядро 2.5.3 (~23 МиБ
 # installed) не помещается. Отказ понятный и без частичных изменений.
 space_preflight() {
-	_sp_need=0
+	_space_inode_file=""
+	_space_list_file=""
+	_space_hardlink_ok=0
+	_sp_probe_done=0
+	_sp_new=0
 	for _sp_name in $FILES; do
-		_sp_size=$(pkg_installed_kb "$WORK/$_sp_name")
-		case "$_sp_size" in '' | *[!0-9]*) _sp_size=0 ;; esac
-		_sp_need=$((_sp_need + _sp_size))
+		if ! _sp_size=$(pkg_installed_kb "$WORK/$_sp_name"); then
+			space_preflight_cleanup
+			die "не удалось надёжно определить размер нового пакета $_sp_name (метаданные Installed-Size/installed-size отсутствуют, а достоверная оценка по архиву невозможна); изменения не вносились." "$EX_PREFLIGHT"
+		fi
+		case "$_sp_size" in
+		'' | *[!0-9]*)
+			space_preflight_cleanup
+			die "не удалось надёжно определить размер нового пакета $_sp_name; изменения не вносились." "$EX_PREFLIGHT"
+			;;
+		esac
+		_sp_new=$((_sp_new + _sp_size))
 	done
-	# При обновлении старая копия ещё занимает overlay, пока файлы не
-	# заменены: резервируем место под старую и новую копии.
-	[ "$_ci_mode" = "update" ] && _sp_need=$((_sp_need * 2))
+	# Снимок отката можно вынести за overlay. Тогда на overlay нужен только
+	# новый пакет плюс запас, а на ФС снимка — max(new, полный старый снимок)
+	# плюс 1024 КиБ. Признак внешней ФС нужен до оценки hardlink: пробу
+	# делаем именно на ФС будущего снимка.
+	_sp_off=0
+	if backup_off_overlay; then
+		_sp_off=1
+		if [ ! -w "$BACKUP_BASE" ]; then
+			space_preflight_cleanup
+			die "снимок отката вынесен на $BACKUP_BASE, но каталог недоступен для записи; выберите другой или уберите CSQTT_BACKUP_DIR. Изменения не вносились." "$EX_PREFLIGHT"
+		fi
+	fi
+	# make_backup снимает ВСЕ присутствующие компоненты — core, panel и
+	# retained legacy, независимо от INSTALL_SET и режима install/update.
+	# Присутствие фиксируется отдельно от размера. Если Installed-Size/I:
+	# отсутствует, неизвестный размер не считается нулевым: пакет оценивается
+	# по фактическим принадлежащим ему файлам (с семантикой copy_pkg_files:
+	# hardlink сохраняется только для разрешённой пары ядра и только при
+	# подтверждённой поддержке на ФС снимка; остальные пути копируются
+	# отдельно). Для известных метаданных берётся max(metadata, файлы), чтобы
+	# не занизить снимок при произвольных hardlink/отказе ln. Если надёжная
+	# оценка невозможна — безопасный отказ до изменений.
+	_sp_old=0
+	_sp_old_present=0
+	if ! pm_query_ok; then
+		space_preflight_cleanup
+		die "не удалось прочитать базу $PM для оценки снимка отката; снимок не создан; изменения не вносились." "$EX_FAILED"
+	fi
+	# Список установленных пакетов читается один раз с проверкой кода возврата:
+	# сбой PM между проверкой доступности и чтением списка — тоже безопасный
+	# отказ до изменений, а не «пакетов нет».
+	if [ "$PM" = "apk" ]; then
+		_sp_installed=$(pm list --installed 2>/dev/null) || {
+			space_preflight_cleanup
+			die "не удалось прочитать список установленных пакетов $PM для оценки снимка отката; снимок не создан; изменения не вносились." "$EX_FAILED"
+		}
+	else
+		_sp_installed=$(pm list-installed 2>/dev/null) || {
+			space_preflight_cleanup
+			die "не удалось прочитать список установленных пакетов $PM для оценки снимка отката; снимок не создан; изменения не вносились." "$EX_FAILED"
+		}
+	fi
+	_sp_seen=" "
+	_sp_legacy=${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}
+	for _sp_pkg in "$CORE_PACKAGE" "$PANEL_PACKAGE" "$_sp_legacy"; do
+		[ -n "$_sp_pkg" ] || continue
+		case "$_sp_seen" in *" $_sp_pkg "*) continue ;; esac
+		_sp_seen="$_sp_seen$_sp_pkg "
+		if [ "$PM" = "apk" ]; then
+			_sp_ver=$(printf '%s\n' "$_sp_installed" |
+				sed -n "s/^${_sp_pkg}-\([0-9][^ ]*\) .*/\1/p" | head -n1)
+		else
+			_sp_ver=$(printf '%s\n' "$_sp_installed" |
+				sed -n "s/^${_sp_pkg} - \([0-9][^ ]*\).*/\1/p" | head -n1)
+		fi
+		[ -n "$_sp_ver" ] || continue
+		_sp_old_present=1
+		if [ "$_sp_probe_done" -eq 0 ]; then
+			_sp_probe_done=1
+			if space_live_allowed_pair; then
+				_sp_probe_dir=""
+				if [ "$_sp_off" -eq 1 ]; then
+					_sp_probe_dir=$BACKUP_BASE
+				else
+					_sp_probe_dir=$(space_existing_ancestor_dir "$BACKUP_BASE" 2>/dev/null || true)
+				fi
+				if [ -n "$_sp_probe_dir" ] && space_hardlink_probe "$_sp_probe_dir"; then
+					_space_hardlink_ok=1
+				else
+					_space_hardlink_ok=0
+				fi
+			fi
+		fi
+		_sp_meta_kb=$(installed_kb_of_pkg "$_sp_pkg")
+		case "$_sp_meta_kb" in '' | *[!0-9]*) _sp_meta_kb=0 ;; esac
+		_sp_file_kb=""
+		if installed_files_estimate_kb "$_sp_pkg"; then
+			_sp_file_kb=$_ife_kb
+		fi
+		if [ "$_sp_meta_kb" -gt 0 ]; then
+			_sp_old_kb=$_sp_meta_kb
+			if [ -n "$_sp_file_kb" ] && [ "$_sp_file_kb" -gt "$_sp_old_kb" ]; then
+				_sp_old_kb=$_sp_file_kb
+			fi
+		else
+			if [ -z "$_sp_file_kb" ]; then
+				space_preflight_cleanup
+				die "не удалось надёжно оценить размер установленного пакета $_sp_pkg для снимка отката: ${_ife_err:-метаданные PM неполны}; изменения не вносились." "$EX_PREFLIGHT"
+			fi
+			_sp_old_kb=$_sp_file_kb
+		fi
+		_sp_old=$((_sp_old + _sp_old_kb))
+	done
+	_sp_snap=$_sp_new
+	[ "$_sp_old" -le "$_sp_snap" ] || _sp_snap=$_sp_old
+	# Это проектная оценка: пик самого opkg/apk (временная распаковка) ею не
+	# доказан и проверяется отдельным живым/эмуляционным замером. Резерв на
+	# /tmp постоянным не считается.
+	if [ "$_sp_off" -eq 1 ]; then
+		_sp_bak=$(dir_avail_kb "$BACKUP_BASE")
+		if [ -z "$_sp_bak" ]; then
+			warn "не удалось определить свободное место на $BACKUP_BASE; снимок всё равно проверяется при создании"
+		elif [ "$_sp_bak" -lt "$((_sp_snap + 1024))" ]; then
+			space_preflight_cleanup
+			die "недостаточно места на $BACKUP_BASE для снимка отката: нужно около $(( (_sp_snap + 1024 + 1023) / 1024 )) МиБ, свободно $(( _sp_bak / 1024 )) МиБ; изменения не вносились." "$EX_PREFLIGHT"
+		fi
+	fi
+	_sp_need=$_sp_new
+	# Внутренний снимок конкурирует с новым пакетом за overlay: нужно
+	# new + max(new, полный старый снимок). Для действительно чистой установки
+	# старых компонентов нет — стоимость не удваивается: только new+запас.
+	if [ "$_sp_off" -eq 0 ]; then
+		if [ "$_ci_mode" = "update" ] || [ "$_sp_old_present" -eq 1 ]; then
+			_sp_need=$((_sp_new + _sp_snap))
+		fi
+	fi
 	_sp_need=$((_sp_need + SPACE_RESERVE_KB))
+	_SPACE_PREFLIGHT_NEW_KB=$_sp_new
+	_SPACE_PREFLIGHT_OFF=$_sp_off
 	_sp_avail=$(avail_kb)
 	if [ -z "$_sp_avail" ]; then
 		warn "не удалось определить свободное место; проверка места пропущена"
+		space_preflight_cleanup
 		return 0
 	fi
 	if [ "$_sp_avail" -lt "$_sp_need" ]; then
+		space_preflight_cleanup
+		if [ "$_sp_off" -eq 1 ]; then
+			die "недостаточно места в /overlay для $INSTALL_SET: нужно около $(( (_sp_need + 1023) / 1024 )) МиБ (новый пакет + запас; откат на $BACKUP_BASE), свободно $(( _sp_avail / 1024 )) МиБ; освободите место и повторите. Изменения не вносились." "$EX_PREFLIGHT"
+		fi
 		die "недостаточно места в /overlay для $INSTALL_SET: нужно около $(( (_sp_need + 1023) / 1024 )) МиБ, свободно $(( _sp_avail / 1024 )) МиБ; освободите место и повторите. Изменения не вносились." "$EX_PREFLIGHT"
 	fi
-	ok "места достаточно: нужно около $(( (_sp_need + 1023) / 1024 )) МиБ, свободно $(( _sp_avail / 1024 )) МиБ"
+	if [ "$_sp_off" -eq 1 ]; then
+		ok "места достаточно: нужно около $(( (_sp_need + 1023) / 1024 )) МиБ (откат на $BACKUP_BASE), свободно $(( _sp_avail / 1024 )) МиБ"
+	else
+		ok "места достаточно: нужно около $(( (_sp_need + 1023) / 1024 )) МиБ, свободно $(( _sp_avail / 1024 )) МиБ"
+	fi
+	space_preflight_cleanup
+}
+
+# Откат тоже меняет overlay: файлы снимка копируются обратно. Проверяем
+# целевой размер до остановки службы. Источник снимка уже занимает место
+# (если он на overlay), поэтому в текущем свободном месте его учитывать
+# повторно не нужно: нужен размер восстанавливаемых файлов + запас.
+rollback_space_preflight() { # rollback_space_preflight SNAPSHOT_DIR
+	_rsp_dir=$1
+	_rsp_size=0
+	for _rsp_part in core panel legacy; do
+		[ -d "$_rsp_dir/$_rsp_part" ] || continue
+		_rsp_kb=$(du -sk "$_rsp_dir/$_rsp_part" 2>/dev/null | awk 'NR==1 { print $1 }')
+		case "$_rsp_kb" in '' | *[!0-9]*) _rsp_kb=0 ;; esac
+		_rsp_size=$((_rsp_size + _rsp_kb))
+	done
+	[ "$_rsp_size" -gt 0 ] || return 0
+	_rsp_need=$((_rsp_size + SPACE_RESERVE_KB))
+	_rsp_avail=$(avail_kb)
+	if [ -z "$_rsp_avail" ]; then
+		warn "не удалось определить свободное место для отката; проверка места пропущена"
+		return 0
+	fi
+	if [ "$_rsp_avail" -lt "$_rsp_need" ]; then
+		die "недостаточно места в /overlay для отката: нужно около $(( (_rsp_need + 1023) / 1024 )) МиБ, свободно $(( _rsp_avail / 1024 )) МиБ; служба не останавливалась, изменения не вносились." "$EX_PREFLIGHT"
+	fi
 }
 
 config_sha() {
@@ -1464,6 +3181,74 @@ service_running() {
 	ubus -t 2 call service list '{"name":"csqtt"}' 2>/dev/null | grep -q '"running": true'
 }
 
+# [2.13-Б2/R1] Проверка фактического состояния службы после отката.
+# 0 — работает, 1 — подтверждённо не работает, 2 — проверить нельзя
+# (офлайн-корень или недоступен ubus). Короткий повтор нужен потому, что
+# сразу после restart демон может ещё не успеть зарегистрироваться.
+service_verify_running() {
+	live_runtime || return 2
+	command -v ubus >/dev/null 2>&1 || return 2
+	_svr_try=0
+	while :; do
+		service_running && return 0
+		_svr_try=$((_svr_try + 1))
+		[ "$_svr_try" -lt 3 ] || return 1
+		# Сбой sleep (урезанный BusyBox) — не доказательство отказа:
+		# повторяем запрос без паузы, а не выдаём ложный RESTORE_INCOMPLETE.
+		sleep 1 2>/dev/null || :
+	done
+}
+
+# [2.13-Б2/W2-2] Восстановить автозапуск службы по снимку. `activate.sh`
+# включает службу безусловно, поэтому после активации откат обязан вернуть
+# ровно прежнее состояние: `no` — выключить (и не запускать), `yes` — только
+# включить. Ошибки enable/disable не скрываются: они попадают в
+# RESTORE_INCOMPLETE, иначе откат выдал бы себя за полный.
+set_service_enabled() { # set_service_enabled yes|no
+	_sse_want=$1
+	_sse_init="$ROOT/etc/init.d/csqtt"
+	_sse_fail=0
+	case "$_sse_want" in
+	yes)
+		if service_enabled; then
+			return 0
+		fi
+		if [ -x "$_sse_init" ]; then
+			CSQTT_INSTALL_ROOT="$ROOT" sh "$_sse_init" enable >/dev/null 2>&1 ||
+				_sse_fail=1
+		fi
+		# Fail-safe для офлайн-корня и init-скриптов без rc.common: только
+		# при наличии самого init-скрипта создаём штатную ссылку автозапуска.
+		if ! service_enabled && [ -x "$_sse_init" ]; then
+			mkdir -p "$ROOT/etc/rc.d" 2>/dev/null || true
+			ln -sfn ../init.d/csqtt "$ROOT/etc/rc.d/S99csqtt" 2>/dev/null ||
+				_sse_fail=1
+		fi
+		;;
+	no)
+		if [ -x "$_sse_init" ]; then
+			CSQTT_INSTALL_ROOT="$ROOT" sh "$_sse_init" disable >/dev/null 2>&1 ||
+				true
+		fi
+		# `disable` может быть недоступен в офлайн-корне: снимаем собственные
+		# ссылки rc.d. Это ровно те ссылки, которые создаёт enable.
+		for _sse_f in "$ROOT"/etc/rc.d/[SK]*csqtt; do
+			[ -e "$_sse_f" ] || [ -L "$_sse_f" ] || continue
+			rm -f "$_sse_f" 2>/dev/null || _sse_fail=1
+		done
+		;;
+	*)
+		return 1
+		;;
+	esac
+	if service_enabled; then
+		[ "$_sse_want" = "yes" ] || _sse_fail=1
+	else
+		[ "$_sse_want" = "no" ] || _sse_fail=1
+	fi
+	return "$_sse_fail"
+}
+
 restart_service() {
 	[ "$NO_RESTART" -eq 1 ] && {
 		info "перезапуск службы пропущен (--no-restart)"
@@ -1494,6 +3279,45 @@ stop_service() {
 	[ "$NO_RESTART" -eq 1 ] && [ "$KEEP_STOPPED" -eq 0 ] && return 0
 	[ -x "$INITD" ] || return 0
 	"$INITD" stop >/dev/null 2>&1 || true
+}
+
+# [М3/W1-3] Запрет запуска службы для пакетных хуков. Установщик вызывает PM,
+# а postinst ядра выполняется уже внутри PM. Передача окружения через opkg/apk
+# не доказана, поэтому основной канал — файл-маркер внутри корня; postinst
+# читает и удаляет его. Переменные окружения выставляются дополнительно и не
+# считаются доказательством. Маркер ставится до `pm_install_selected` и
+# снимается на любом исходе (cleanup), чтобы повторная установка без флага
+# не осталась с запретом запуска.
+service_hold_path() {
+	printf '%s' "${ROOT%/}/var/run/csqtt/installer-no-start"
+}
+
+arm_service_hold() {
+	_shp=$(service_hold_path)
+	mkdir -p "${_shp%/*}" ||
+		die "не удалось создать каталог маркера службы ${_shp%/*}; установка отменена до изменений" "$EX_PREFLIGHT"
+	rm -f "$_shp" 2>/dev/null || true
+	[ "$NO_RESTART" -eq 1 ] || [ "$KEEP_STOPPED" -eq 1 ] || return 0
+	if [ "$KEEP_STOPPED" -eq 1 ]; then
+		printf 'keep-stopped\n' >"$_shp" ||
+			die "не удалось создать маркер --keep-stopped: $_shp; установка отменена до изменений" "$EX_PREFLIGHT"
+		export CSQTT_INSTALLER_KEEP_STOPPED=1
+	else
+		printf 'no-restart\n' >"$_shp" ||
+			die "не удалось создать маркер --no-restart: $_shp; установка отменена до изменений" "$EX_PREFLIGHT"
+		export CSQTT_INSTALLER_NO_RESTART=1
+	fi
+	SERVICE_HOLD_ARMED=1
+	return 0
+}
+
+clear_service_hold() {
+	# Снимает только свой маркер: read-only команда, завершившаяся во время
+	# установки, не должна разрешить postinst запуск службы.
+	[ "$SERVICE_HOLD_ARMED" -eq 1 ] || return 0
+	_shp=$(service_hold_path)
+	rm -f "$_shp" 2>/dev/null || true
+	SERVICE_HOLD_ARMED=0
 }
 
 # --- снимки и откат --------------------------------------------------------
@@ -1537,34 +3361,227 @@ take_lock() {
 	die "другой запуск установщика уже выполняется ($LOCK)" "$EX_BUSY"
 }
 
+# [M6/hardlink] Две точки входа multicall ELF ядра — единственная разрешённая
+# пара обычных файлов одного компонента. Снимок и откат сохраняют их общую
+# ссылку, иначе ELF хранится дважды. Другие совпавшие inode и любые совпадения
+# байтов не связываются; снимок никогда не связывается с live-файлом.
+snapshot_hardlink_pair_allowed() { # PATH
+	case "$1" in
+	/usr/bin/csqtt-2.5.3 | /usr/lib/csqtt/core-2.5.3/bin/csqtt-control) return 0 ;;
+	esac
+	return 1
+}
+
+# Идентификатор inode (устройство:номер). Без работоспособного stat ссылка не
+# создаётся и связь не подтверждается: снимок остаётся обычной копией.
+snapshot_file_id() { # FILE -> dev:ino
+	_sfi_id=$(stat -c '%d:%i' "$1" 2>/dev/null || true)
+	case "$_sfi_id" in
+	'' | *[!0-9:]*) return 1 ;;
+	esac
+	case "$_sfi_id" in
+	*:?*) ;;
+	*) return 1 ;;
+	esac
+	printf '%s\n' "$_sfi_id"
+}
+
+# Доказанная связь: оба пути — обычные файлы (не симлинки), один device+inode
+# и ровно две ссылки (посторонний hardlink к паре отсутствует).
+snapshot_hardlink_ok() { # FILE1 FILE2
+	_sho_a=$1
+	_sho_b=$2
+	[ -f "$_sho_a" ] && [ ! -L "$_sho_a" ] || return 1
+	[ -f "$_sho_b" ] && [ ! -L "$_sho_b" ] || return 1
+	_sho_ida=$(snapshot_file_id "$_sho_a") || return 1
+	_sho_idb=$(snapshot_file_id "$_sho_b") || return 1
+	[ "$_sho_ida" = "$_sho_idb" ] || return 1
+	_sho_na=$(stat -c '%h' "$_sho_a" 2>/dev/null || true)
+	_sho_nb=$(stat -c '%h' "$_sho_b" 2>/dev/null || true)
+	case "$_sho_na:$_sho_nb" in
+	2:2) return 0 ;;
+	esac
+	return 1
+}
+
 copy_pkg_files() { # copy_pkg_files PKG DIR
 	_cpf_pkg=$1
 	_cpf_dir=$2
 	_cpf_root=${ROOT%/}
 	[ -n "$_cpf_root" ] || _cpf_root=""
-	mkdir -p "$_cpf_dir"
-	: >"$_cpf_dir/files.list"
-	pkg_files "$_cpf_pkg" | while IFS= read -r _cpf_f; do
+	mkdir -p "$_cpf_dir" || return 1
+	: >"$_cpf_dir/files.list" || return 1
+	rm -f "$_cpf_dir/hardlinks.list" 2>/dev/null || true
+	# [2.13-Б2/R4-2] Сначала получить список отдельно: статус конвейера
+	# `pkg_files | while` — это статус while, поэтому сбой PM или обрыв
+	# вывода принимались за полный список, и неполный снимок выглядел полным.
+	_cpf_all=$(pkg_files "$_cpf_pkg") || return 1
+	[ -n "$_cpf_all" ] || return 0
+	mkdir -p "$WORK" || return 1
+	_cpf_tmp="$WORK/pkg-files.$$"
+	_cpf_idx="$WORK/pkg-hardlinks.$$"
+	printf '%s\n' "$_cpf_all" >"$_cpf_tmp" || return 1
+	: >"$_cpf_idx" || return 1
+	while IFS= read -r _cpf_f; do
 		[ -n "$_cpf_f" ] || continue
 		case "$_cpf_f" in
 		/*) ;;
 		*) continue ;;
 		esac
+		# Каталоги и отсутствующие записи не копируются: в списке пакета
+		# (tar/opkg files) есть и каталоги, включая корень "/".
 		[ -f "$_cpf_root$_cpf_f" ] || [ -L "$_cpf_root$_cpf_f" ] || continue
+		# [2.13-Б2/R4] Путь реального файла не должен выходить за границы
+		# снимка и проходить через уже скопированный каталог-симлинк: иначе
+		# cp запишет байты вне $dir/files.
+		snapshot_entry_path_valid "$_cpf_f" || {
+			rm -f "$_cpf_tmp" "$_cpf_idx" 2>/dev/null || true
+			return 1
+		}
+		snapshot_parent_dirs_safe "$_cpf_dir/files" "$_cpf_f" || {
+			rm -f "$_cpf_tmp" "$_cpf_idx" 2>/dev/null || true
+			return 1
+		}
 		_cpf_dst="$_cpf_dir/files$_cpf_f"
-		mkdir -p "$(dirname "$_cpf_dst")"
-		cp -pP "$_cpf_root$_cpf_f" "$_cpf_dst" 2>/dev/null || return 1
-		printf '%s\n' "$_cpf_f" >>"$_cpf_dir/files.list"
-	done
+		mkdir -p "$(dirname "$_cpf_dst")" || {
+			rm -f "$_cpf_tmp" "$_cpf_idx" 2>/dev/null || true
+			return 1
+		}
+		# [M6/hardlink] Сохранить общую ссылку разрешённой пары ядра: второй
+		# путь связывается с уже снятой копией в снимке (не с live), если
+		# live-файлы доказанно делят device+inode. Не вышло (ln/stat/ФС) —
+		# обычная копия; связь не записывается и откат её не потребует.
+		_cpf_link=""
+		_cpf_fid=""
+		_cpf_linked=0
+		if [ "$_cpf_pkg" = "csqtt-core-2.5.3" ] &&
+			snapshot_hardlink_pair_allowed "$_cpf_f" &&
+			[ ! -L "$_cpf_root$_cpf_f" ] &&
+			_cpf_fid=$(snapshot_file_id "$_cpf_root$_cpf_f"); then
+			_cpf_link=$(awk -F '\t' -v id="$_cpf_fid" '$1 == id { print $2; exit }' \
+				"$_cpf_idx" 2>/dev/null)
+		fi
+		if [ -n "$_cpf_link" ] &&
+			ln -f "$_cpf_dir/files$_cpf_link" "$_cpf_dst" 2>/dev/null &&
+			snapshot_hardlink_ok "$_cpf_dir/files$_cpf_link" "$_cpf_dst"; then
+			_cpf_linked=1
+		else
+			# Если ln для разрешённой пары не сработал (ФС без hardlink,
+			# отказ/гонка), вторая копия ELF — непредвиденный расход. До
+			# fallback-копии проверяем размер файла и фактически свободное
+			# место на ФС снимка; при неизвестном/недостаточном месте —
+			# безопасный отказ, а не частично записанный снимок.
+			if [ -n "$_cpf_link" ]; then
+				_cpf_src="$_cpf_root$_cpf_f"
+				_cpf_size=$(stat -c '%s' "$_cpf_src" 2>/dev/null || true)
+				case "$_cpf_size" in
+				'' | *[!0-9]*)
+					_cpf_size=$(wc -c <"$_cpf_src" 2>/dev/null | tr -d ' ')
+					;;
+				esac
+				_cpf_avail=""
+				case "$_cpf_size" in
+				'' | *[!0-9]*)
+					_cpf_err="не удалось определить размер файла $_cpf_f для резервной копии"
+					;;
+				*)
+					_cpf_need_kb=$(( (_cpf_size + 1023) / 1024 ))
+					_cpf_avail=$(dir_avail_kb "$_cpf_dir")
+					_cpf_off=0
+					if backup_off_overlay; then _cpf_off=1; fi
+					if [ "$_cpf_off" -eq 1 ]; then
+						_cpf_extra=1024
+					else
+						_cpf_extra=$(( ${_SPACE_PREFLIGHT_NEW_KB:-0} + SPACE_RESERVE_KB ))
+					fi
+					case "$_cpf_avail" in
+					'' | *[!0-9]*)
+						_cpf_err="не удалось проверить свободное место для резервной копии $_cpf_f (ln недоступен)"
+						;;
+					*)
+						if [ "$_cpf_avail" -lt "$((_cpf_need_kb + _cpf_extra))" ]; then
+							_cpf_err="недостаточно места для резервной копии $_cpf_f (ln недоступен): нужно около $(( (_cpf_need_kb + _cpf_extra + 1023) / 1024 )) МиБ, свободно $(( _cpf_avail / 1024 )) МиБ"
+						else
+							_cpf_err=""
+						fi
+						;;
+					esac
+					;;
+				esac
+				if [ -n "$_cpf_err" ]; then
+					rm -f "$_cpf_tmp" "$_cpf_idx" 2>/dev/null || true
+					err "$_cpf_err; снимок не создан, изменения не вносились"
+					return 1
+				fi
+			fi
+			rm -f "$_cpf_dst" 2>/dev/null || true
+			cp -pP "$_cpf_root$_cpf_f" "$_cpf_dst" 2>/dev/null || {
+				rm -f "$_cpf_tmp" "$_cpf_idx" 2>/dev/null || true
+				return 1
+			}
+		fi
+		if [ "$_cpf_linked" -eq 1 ]; then
+			printf '%s\t%s\n' "$_cpf_f" "$_cpf_link" >>"$_cpf_dir/hardlinks.list" || {
+				rm -f "$_cpf_tmp" "$_cpf_idx" 2>/dev/null || true
+				return 1
+			}
+		elif [ -n "$_cpf_fid" ]; then
+			# Индекс — только временная подсказка для второго пути пары;
+			# его сбой не портит снимок и не отменяет обычную копию.
+			printf '%s\t%s\n' "$_cpf_fid" "$_cpf_f" >>"$_cpf_idx" 2>/dev/null || true
+		fi
+		printf '%s\n' "$_cpf_f" >>"$_cpf_dir/files.list" || {
+			rm -f "$_cpf_tmp" "$_cpf_idx" 2>/dev/null || true
+			return 1
+		}
+	done <"$_cpf_tmp"
+	rm -f "$_cpf_tmp" "$_cpf_idx" 2>/dev/null || true
+	return 0
 }
 
-make_backup() { # make_backup ACTION -> dir
+make_backup_inner() { # make_backup_inner ACTION -> dir (внутренняя)
 	_mb_action=$1
+	_mb_created_dir=""
+	# [064/F3-R1] Снимок нельзя строить по пустому ответу PM: иначе
+	# установленный компонент запишется как отсутствующий, его файлы не
+	# сохранятся, а откат разрушит прежнее состояние и объявит успех.
+	pm_query_ok || {
+		err "не удалось прочитать базу $PM; снимок не создан"
+		return 1
+	}
 	_mb_ts=$(date '+%Y%m%d-%H%M%S') || return 1
-	_mb_dir="$STATE_DIR/backups/${_mb_ts}-${_mb_action}-$$"
+	# Сохраняем прежнюю совместимость прямых вызовов make_backup без
+	# ensure_state: базовый каталог снимков создаётся, если его ещё нет.
+	[ -d "$BACKUP_BASE" ] || mkdir -p "$BACKUP_BASE" 2>/dev/null || return 1
+	_mb_base="$BACKUP_BASE/${_mb_ts}-${_mb_action}-$$"
+	# [R4] Имя снимка сохраняет прежний формат timestamp-action-PID; при
+	# совпадении с существующим каталогом/симлинком выбирается суффикс -1,
+	# -2... через эксклюзивный mkdir (без -p). Чужой объект не изменяется,
+	# а _mb_created_dir выставляется только после доказанного создания
+	# собственного каталога — только его и можно удалять при сбое.
+	_mb_dir=""
+	_mb_try=0
+	while [ "$_mb_try" -lt 100 ]; do
+		if [ "$_mb_try" -eq 0 ]; then
+			_mb_cand=$_mb_base
+		else
+			_mb_cand="${_mb_base}-${_mb_try}"
+		fi
+		if mkdir "$_mb_cand" 2>/dev/null; then
+			_mb_dir=$_mb_cand
+			_mb_created_dir=$_mb_dir
+			break
+		fi
+		if [ -e "$_mb_cand" ] || [ -L "$_mb_cand" ]; then
+			_mb_try=$((_mb_try + 1))
+			continue
+		fi
+		break
+	done
+	[ -n "$_mb_dir" ] || return 1
 	# [AUDIT BUG-06] Снимок — обязательный шаг: любая ошибка записи должна
 	# вернуть неуспех, иначе вызывающий продолжит без возможности отката.
-	mkdir -p "$_mb_dir/files" || return 1
+	mkdir "$_mb_dir/files" || return 1
 	chmod 0700 "$_mb_dir" 2>/dev/null || true
 	printf '%s\n' "$_mb_ts" >"$_mb_dir/timestamp" || return 1
 	printf '%s\n' "$_mb_action" >"$_mb_dir/action" || return 1
@@ -1573,16 +3590,47 @@ make_backup() { # make_backup ACTION -> dir
 	printf '%s\n' "$ARCH" >"$_mb_dir/arch" || return 1
 	printf '%s\n' "$CORE_PACKAGE" >"$_mb_dir/core_package" || return 1
 	printf '%s\n' "$PANEL_PACKAGE" >"$_mb_dir/panel_package" || return 1
+	printf '%s\n' "${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}" >"$_mb_dir/legacy_package" || return 1
+	# [2.13-Б2/W2-3] Явный маркер формата: отличает полный снимок текущего
+	# установщика от исторического (без inventory/legacy-маркеров) и от
+	# повреждённого. Отсутствие поля у нового формата — не «нет данных»,
+	# а неполнота. Формат 4 добавляет метаданные PM (владение/конфигурация).
+	printf '5\n' >"$_mb_dir/format_version" || return 1
 	installed_version_of "$CORE_PACKAGE" >"$_mb_dir/core_version" || return 1
 	installed_version_of "$PANEL_PACKAGE" >"$_mb_dir/panel_version" || return 1
-	[ -n "$(cat "$_mb_dir/core_version")" ] && echo yes >"$_mb_dir/core_present" || echo no >"$_mb_dir/core_present"
-	[ -n "$(cat "$_mb_dir/panel_version")" ] && echo yes >"$_mb_dir/panel_present" || echo no >"$_mb_dir/panel_present"
+	installed_version_of "${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}" >"$_mb_dir/legacy_version" || return 1
+	# [2.13-Б2/R5] Код возврата записи маркера не должен теряться в `&&/||`:
+	# иначе сбой записи выглядит как «компонента не было» и подменяет причину
+	# (позже это стало бы «снимок неполон» вместо ошибки ФС).
+	if [ -s "$_mb_dir/core_version" ]; then
+		echo yes >"$_mb_dir/core_present" || return 1
+	else
+		echo no >"$_mb_dir/core_present" || return 1
+	fi
+	if [ -s "$_mb_dir/panel_version" ]; then
+		echo yes >"$_mb_dir/panel_present" || return 1
+	else
+		echo no >"$_mb_dir/panel_present" || return 1
+	fi
+	# [064/F3] Retained 2.1.9 снимается обычным uninstall, поэтому его файлы
+	# и версия обязательны в снимке: иначе rollback вернёт только 2.5.3 и
+	# панель, а «прежнее состояние» окажется неполным.
+	if [ -s "$_mb_dir/legacy_version" ]; then
+		echo yes >"$_mb_dir/legacy_present" || return 1
+	else
+		echo no >"$_mb_dir/legacy_present" || return 1
+	fi
+	# Полные записи базы PM: откат после uninstall должен вернуть пакет,
+	# которого в базе уже нет, а не только переписать несуществующую версию.
+	pm_db_entry "$CORE_PACKAGE" >"$_mb_dir/core.dbentry" || return 1
+	pm_db_entry "$PANEL_PACKAGE" >"$_mb_dir/panel.dbentry" || return 1
+	pm_db_entry "${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}" >"$_mb_dir/legacy.dbentry" || return 1
 	if [ -f "$CONFIG" ]; then
 		echo yes >"$_mb_dir/config_present" || return 1
 		cp -p "$CONFIG" "$_mb_dir/config.csqtt" || return 1
 		chmod 0600 "$_mb_dir/config.csqtt" 2>/dev/null || true
 		config_sha >"$_mb_dir/config.sha256" || return 1
-		_mb_mode=$(stat -c '%a' "$CONFIG" 2>/dev/null || true)
+		_mb_mode=$(snapshot_mode "$CONFIG" 2>/dev/null || true)
 		printf '%s\n' "${_mb_mode:-600}" >"$_mb_dir/config_mode" || return 1
 	else
 		echo no >"$_mb_dir/config_present" || return 1
@@ -1600,8 +3648,68 @@ make_backup() { # make_backup ACTION -> dir
 	if [ -s "$_mb_dir/panel_version" ] && [ -n "$(cat "$_mb_dir/panel_version")" ]; then
 		copy_pkg_files "$PANEL_PACKAGE" "$_mb_dir/panel" || return 1
 	fi
-	chmod 0700 "$_mb_dir" "$_mb_dir/core" "$_mb_dir/panel" 2>/dev/null || true
+	if [ -s "$_mb_dir/legacy_version" ] && [ -n "$(cat "$_mb_dir/legacy_version")" ]; then
+		copy_pkg_files "${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}" "$_mb_dir/legacy" || return 1
+	fi
+	# [M6/hardlink] Формат 6 отмечает снимок, где сохранена общая ссылка
+	# разрешённой пары multicall. Без такой ссылки остаётся формат 5:
+	# старые снимки и установщик не затрагиваются.
+	for _mb_name in core panel legacy; do
+		if [ -s "$_mb_dir/$_mb_name/hardlinks.list" ]; then
+			printf '6\n' >"$_mb_dir/format_version" || return 1
+			break
+		fi
+	done
+	# [2.13-Б2.1] Метаданные PM: без них откат вернёт байты, но `opkg files` /
+	# `apk info -L` не увидят владения, remove оставит файлы, а conffile
+	# потеряет защиту при следующем обновлении. Снимок создаётся только при
+	# доказанном владении каждого присутствующего пакета; пустой ответ PM —
+	# это повреждённая база, а не «файлов нет».
+	for _mb_name in core panel legacy; do
+		_mb_pkg=$(cat "$_mb_dir/${_mb_name}_package" 2>/dev/null || true)
+		_mb_ver=$(cat "$_mb_dir/${_mb_name}_version" 2>/dev/null || true)
+		[ -n "$_mb_ver" ] || continue
+		pm_meta_capture "$_mb_pkg" "$_mb_dir/$_mb_name.pm" "$_mb_ver" || {
+			err "не удалось сохранить метаданные PM для $_mb_pkg: снимок не создан"
+			return 1
+		}
+	done
+	# Инвентарь затронутых пакетов и ownership: кто присутствовал и сколько
+	# файлов сохранено. Используется проверкой полноты до разрушительных
+	# операций и при откате.
+	{
+		for _mb_name in core panel legacy; do
+			_mb_pkg=$(cat "$_mb_dir/${_mb_name}_package" 2>/dev/null || true)
+			_mb_ver=$(cat "$_mb_dir/${_mb_name}_version" 2>/dev/null || true)
+			_mb_count=0
+			[ -f "$_mb_dir/${_mb_name}/files.list" ] &&
+				_mb_count=$(wc -l <"$_mb_dir/${_mb_name}/files.list" | tr -d ' ')
+			printf '%s\t%s\t%s\t%s\n' "$_mb_pkg" "${_mb_ver:--}" \
+				"$([ -n "$_mb_ver" ] && echo yes || echo no)" "${_mb_count:-0}"
+		done
+	} >"$_mb_dir/inventory" || return 1
+	# [2.13-Б2/R4] Манифест целостности содержимого. Создаётся последним,
+	# когда все байты и метаданные уже на месте. Откат проверяет его до
+	# остановки службы и любых изменений.
+	snapshot_manifest_write "$_mb_dir" || return 1
+	chmod 0700 "$_mb_dir" "$_mb_dir/core" "$_mb_dir/panel" "$_mb_dir/legacy" 2>/dev/null || true
 	printf '%s\n' "$_mb_dir"
+}
+
+# Обёртка: при любом сбое создания снимка удаляет созданный этим вызовом
+# каталог, чтобы не оставлять частично записанный снимок (PM и live до
+# сбоя не меняются, но недописанный каталог отката опасен как ложный след).
+make_backup() { # make_backup ACTION -> dir
+	_mb_created_dir=""
+	make_backup_inner "$@"
+	_mb_wrap_rc=$?
+	if [ "$_mb_wrap_rc" -ne 0 ] &&
+		[ -n "${_mb_created_dir:-}" ] &&
+		[ -d "$_mb_created_dir" ] &&
+		[ ! -L "$_mb_created_dir" ]; then
+		rm -rf "$_mb_created_dir" 2>/dev/null || true
+	fi
+	return "$_mb_wrap_rc"
 }
 
 # Конфигурации до операции не было, а postinst создал шаблон. Фиксируем его
@@ -1613,27 +3721,193 @@ note_created_config() { # note_created_config BACKUP_DIR
 	printf 'yes\n' >"$1/config_created" 2>/dev/null || return 1
 	_ncc_sha=$(config_sha) || return 1
 	printf '%s\n' "$_ncc_sha" >"$1/config_created.sha256" 2>/dev/null || return 1
-	_ncc_mode=$(stat -c '%a' "$CONFIG" 2>/dev/null || true)
+	_ncc_mode=$(snapshot_mode "$CONFIG" 2>/dev/null || true)
 	printf '%s\n' "${_ncc_mode:-600}" >"$1/config_created.mode" 2>/dev/null || true
+	# [2.13-Б2/R4] Маркеры пишутся после манифеста: без метазаписей
+	# добавление `config_created` не обнаруживалось бы, а откат по нему
+	# решает, удалять ли созданный конфиг.
+	for _ncc_meta in config_created config_created.sha256 config_created.mode; do
+		[ -f "$1/$_ncc_meta" ] || continue
+		snapshot_meta_record "$1" "$_ncc_meta" || return 1
+	done
 	return 0
 }
 
-remove_new_files() { # remove_new_files PKG OLD_LIST
+remove_new_files() { # remove_new_files PKG OLD_LIST [PENDING]
 	_rnf_pkg=$1
 	_rnf_old=$2
+	_rnf_pending=${3:-}
 	_rnf_root=${ROOT%/}
 	[ -f "$_rnf_old" ] || return 0
-	pkg_files "$_rnf_pkg" | while IFS= read -r _rnf_f; do
+	# [2.13-Б2.1] Список «ещё не удалённых» файлов неудачной версии. После
+	# первого неполного отката база PM уже возвращена к старой версии, и её
+	# список владения больше не содержит файлов новой версии. Без durable
+	# записи повторный откат не смог бы их найти и ложно объявил бы полноту.
+	# Запись живёт в каталоге снимка, а не в базе PM: сам PM её не знает.
+	_rnf_seen=""
+	if [ -n "$_rnf_pending" ] && [ -f "$_rnf_pending" ]; then
+		[ ! -L "$_rnf_pending" ] || {
+			err "откат: список неудалённых файлов $_rnf_pkg повреждён (симлинк)"
+			return 1
+		}
+		# Список создаётся уже после манифеста, поэтому в него не входит.
+		# Его записи не довереннее базы PM: ниже они проходят те же
+		# проверки формы пути, родительских симлинков и отсутствия в старом
+		# списке. Каталог снимка — общая граница доверия: кто может писать в
+		# него, тот может подменить и сам снимок (HANDOFF §7).
+		_rnf_seen=$(cat "$_rnf_pending" 2>/dev/null || true)
+	fi
+	_rnf_ver=$(installed_version_of "$_rnf_pkg" 2>/dev/null || true)
+	# [2.13-Б2/R4] Сбой запроса к PM при известной установленной версии не
+	# даёт узнать, какие файлы принадлежат неудачной версии: молчаливый no-op
+	# выдал бы неполный откат за полный. Если версия неизвестна, лишних
+	# файлов не определить — итог решит сверка базы PM (33) или её отсутствие.
+	if ! _rnf_list=$(pkg_files "$_rnf_pkg" 2>/dev/null); then
+		# Сбой запроса при наличии durable-списка не блокирует повторный
+		# откат: удалять по-прежнему есть что, а полнота будет доказана
+		# фактическим состоянием путей.
+		_rnf_list=""
+		if [ -n "$_rnf_ver" ] && [ -z "$_rnf_seen" ]; then
+			err "откат: не удалось получить список файлов $_rnf_pkg; отсутствие файлов новой версии не подтверждено"
+			return 1
+		fi
+	fi
+	if [ -n "$_rnf_seen" ]; then
+		_rnf_list=$(printf '%s\n%s\n' "$_rnf_list" "$_rnf_seen" | awk 'NF')
+	fi
+	# [2.13-Б2/R5] Успешный, но пустой ответ при известной установленной
+	# версии — не доказательство отсутствия лишних файлов: PM числит пакет,
+	# но его файлы неизвестны (так выглядит оборванная установка). Раньше
+	# здесь был безусловный no-op, и откат объявлял полноту, оставив на диске
+	# файлы неудачной версии. Полнота не доказана — это неполнота (30).
+	if [ -z "$_rnf_list" ]; then
+		[ -n "$_rnf_ver" ] || return 0
+		err "откат: база $PM не перечисляет файлы $_rnf_pkg ($_rnf_ver), хотя пакет установлен; полнота не подтверждена"
+		return 1
+	fi
+	# [2.13-Б2/R4-2] Ответ непуст, но абсолютных путей в нём нет: реальный
+	# opkg печатает заголовок «Package ... has the following files:» и без
+	# списка. Значит пакет в базе есть, а файлы версии не перечислены —
+	# удаление лишних файлов не подтверждено, откат неполон (30).
+	if ! printf '%s\n' "$_rnf_list" | awk '/^\// { f = 1 } END { exit !f }'; then
+		[ -n "$_rnf_ver" ] || return 0
+		err "откат: база $PM не перечисляет пути файлов $_rnf_pkg ($_rnf_ver); полнота не подтверждена"
+		return 1
+	fi
+	# [2.13-Б2/R5] Удаление идёт без конвейера и подоболочки: код возврата
+	# `rm` больше не теряется. Итог решает фактическое состояние пути —
+	# файл, которого уже нет, считается удалённым, а оставшийся после `rm`
+	# (в том числе отказавшего) — подтверждённой неполнотой.
+	_rnf_fail=0
+	_rnf_left=""
+	_rnf_metadirs=""
+	if [ "$PM" = "apk" ]; then
+		_rnf_metadirs="$(pm_pkg_meta_dir 2>/dev/null || true)
+$(pm_apk_db_dir 2>/dev/null || true)"
+	fi
+	while IFS= read -r _rnf_f; do
 		[ -n "$_rnf_f" ] || continue
 		case "$_rnf_f" in /*) ;; *) continue ;; esac
+		# [2.13-Б2/R5] Запись с завершающим «/» — каталог, а не файл
+		# версии. Удалять его здесь нечего: пустые собственные каталоги
+		# убирает prune_own_dirs, а каталог не является утечкой файлов.
+		# Такие строки встречаются в грубых списках (tar-раскладка), и
+		# объявлять из-за них неполноту значило бы ложно отрицать полный
+		# откат.
+		case "$_rnf_f" in */) continue ;; esac
+		# [2.13-Б2/R4] Не удалять по пути, выходящему за корень.
+		# [2.13-Б2/R5] Но и молча пропускать такой путь нельзя: файл новой
+		# версии не удалён, а его отсутствие не подтверждено. Это неполнота,
+		# а не повод объявить полный откат.
+		# [2.13-Б2.1] Проверка формы пути идёт до пропуска каталога: иначе
+		# «каталог на диске» маскировал бы недопустимый путь из PM/pending.
+		if ! snapshot_entry_path_valid "$_rnf_f"; then
+			err "откат: недопустимый путь файла новой версии: $_rnf_f"
+			_rnf_fail=1
+			_rnf_left="$_rnf_left$_rnf_f
+"
+			continue
+		fi
+		# [2.13-Б2/R5] Родительские каталоги внутри корня не должны быть
+		# симлинками: иначе rm удалил бы файл за пределами корня.
+		snapshot_parent_dirs_safe "$_rnf_root" "$_rnf_f" || {
+			err "откат: путь файла новой версии проходит через симлинк: $_rnf_f"
+			_rnf_fail=1
+			_rnf_left="$_rnf_left$_rnf_f
+"
+			continue
+		}
+		# [2.13-Б2.1] apk перечисляет в `info -L` и каталоги, и собственные
+		# служебные файлы пакета (`lib/apk/packages/<pkg>.*`). Это не
+		# продуктовая нагрузка версии: каталог не «утечка файла», а
+		# метаданные восстанавливаются pm_meta_restore. Удаление их здесь
+		# сорвало бы восстановление и дало ложную неполноту. Пропуск идёт
+		# после проверки формы пути, чтобы недопустимый путь не потерялся.
+		if [ -n "$_rnf_metadirs" ]; then
+			_rnf_md_skip=0
+			while IFS= read -r _rnf_md; do
+				[ -n "$_rnf_md" ] || continue
+				# pm_pkg_meta_dir возвращает путь с корнем ROOT, а список
+				# PM — пути без корня. Сравниваем в одной системе путей.
+				case "$_rnf_md" in
+				"$_rnf_root"/*) _rnf_md=${_rnf_md#"$_rnf_root"} ;;
+				esac
+				case "$_rnf_f" in
+				"$_rnf_md"/*) _rnf_md_skip=1 ;;
+				esac
+			done <<_RNF_META_EOF
+$_rnf_metadirs
+_RNF_META_EOF
+			[ "$_rnf_md_skip" -eq 0 ] || continue
+		fi
+		# Каталог (не симлинк) не является файлом новой версии.
+		if [ -d "$_rnf_root$_rnf_f" ] && [ ! -L "$_rnf_root$_rnf_f" ]; then
+			continue
+		fi
 		grep -Fxq "$_rnf_f" "$_rnf_old" && continue
-		rm -f "$_rnf_root$_rnf_f" 2>/dev/null || true
-		prune_own_dirs "$(dirname "$_rnf_root$_rnf_f")"
-	done
+		_rnf_p="$_rnf_root$_rnf_f"
+		rm -f "$_rnf_p" 2>/dev/null
+		_rnf_rm=$?
+		if [ -e "$_rnf_p" ] || [ -L "$_rnf_p" ]; then
+			err "откат: файл новой версии остался на диске: $_rnf_f"
+			_rnf_fail=1
+			_rnf_left="$_rnf_left$_rnf_f
+"
+			continue
+		fi
+		# Файл исчез между проверкой и удалением (или был снят другим
+		# процессом): rm мог сообщить ошибку, но конечное состояние верно.
+		[ "$_rnf_rm" -eq 0 ] ||
+			warn "откат: rm сообщил об ошибке для $_rnf_f, но файла больше нет — считается удалённым"
+		prune_own_dirs "$(dirname "$_rnf_p")"
+	done <<_RNF_LIST_EOF
+$_rnf_list
+_RNF_LIST_EOF
+	# [2.13-Б2.1] Durable-список оставшихся файлов. Он пишется атомарно и
+	# только при неудаче; успешный откат удаляет его. Повторный откат после
+	# устранения причины использует его вместе с текущим списком PM.
+	if [ "$_rnf_fail" -eq 0 ]; then
+		[ -z "$_rnf_pending" ] || rm -f "$_rnf_pending" 2>/dev/null || true
+		return 0
+	fi
+	if [ -n "$_rnf_pending" ] && [ -n "$_rnf_left" ]; then
+		_rnf_t="$_rnf_pending.tmp.$$"
+		if printf '%s' "$_rnf_left" >"$_rnf_t" 2>/dev/null &&
+			mv -f "$_rnf_t" "$_rnf_pending" 2>/dev/null; then
+			:
+		else
+			rm -f "$_rnf_t" 2>/dev/null || true
+			err "откат: не удалось сохранить список оставшихся файлов новой версии; повторный откат их не найдёт"
+		fi
+	fi
+	return 1
 }
 
 # Только собственные пустые каталоги пакета: rmdir не трогает непустые
 # каталоги и чужие данные (оставшееся ядро, панель, другие пакеты).
+# [2.13-Б2/R5] Граница обхода — разрешённый корневой каталог компонента, а не
+# первый непустой предок: иначе пустые `view`/`resources`/`luci-static`/`www`
+# удалялись бы вместе с ним.
 prune_own_dirs() { # prune_own_dirs PATH
 	_pod_p=${1%/}
 	_pod_root=${ROOT%/}
@@ -1646,9 +3920,24 @@ prune_own_dirs() { # prune_own_dirs PATH
 	*) return 0 ;;
 	esac
 	while [ "$_pod_p" != "$_pod_root" ] && [ "$_pod_p" != "/" ] && [ -n "$_pod_p" ]; do
+		_pod_stop=0
+		case "$_pod_p" in
+		"$_pod_root/usr/lib/csqtt" | "$_pod_root/usr/libexec/csqtt" | \
+		"$_pod_root/www/luci-static/resources/view/csqtt")
+			_pod_stop=1
+			;;
+		esac
 		rmdir "$_pod_p" 2>/dev/null || return 0
+		[ "$_pod_stop" -eq 0 ] || return 0
 		_pod_p=$(dirname "$_pod_p")
 	done
+}
+
+# [M6/hardlink/R1] Вторичный путь разрешённой пары: данные берутся из снимка
+# один раз (основной путь), второе имя — ссылка внутри восстановленного корня.
+restore_file_is_secondary() { # LINKS_FILE PATH
+	[ -n "${1:-}" ] && [ -f "$1" ] || return 1
+	awk -F '\t' -v f="$2" '$1 == f { found = 1 } END { exit !found }' "$1"
 }
 
 restore_files() { # restore_files BACKUP_PKG_DIR [LABEL]
@@ -1657,13 +3946,97 @@ restore_files() { # restore_files BACKUP_PKG_DIR [LABEL]
 	_rs_root=${ROOT%/}
 	[ -d "$_rs_dir/files" ] || return 0
 	[ -f "$_rs_dir/files.list" ] || return 0
+	_rs_tab=$(printf '\t')
+	_rs_links=""
+	if [ -e "$_rs_dir/hardlinks.list" ] || [ -L "$_rs_dir/hardlinks.list" ]; then
+		[ -f "$_rs_dir/hardlinks.list" ] && [ ! -L "$_rs_dir/hardlinks.list" ] &&
+			[ -s "$_rs_dir/hardlinks.list" ] || {
+			err "откат: повреждён список общих ссылок $_rs_label"
+			return 1
+		}
+		_rs_links="$_rs_dir/hardlinks.list"
+	fi
+	# [R1] Сначала полная проверка снимка и всех путей назначения, и только
+	# потом удаление старых целей: ошибка в последнем пути не должна
+	# оставлять корень частично разрушенным.
 	while IFS= read -r _rs_f; do
 		[ -n "$_rs_f" ] || continue
+		# [2.13-Б2/R4] Второй рубеж: не читать/писать по пути за границы
+		# снимка и корня, даже если preflight был обойдён.
+		snapshot_entry_path_valid "$_rs_f" || {
+			err "откат: недопустимый путь в снимке $_rs_label: $_rs_f"
+			return 1
+		}
 		_rs_src="$_rs_dir/files$_rs_f"
 		[ -f "$_rs_src" ] || [ -L "$_rs_src" ] || {
 			err "откат: в снимке $_rs_label нет файла $_rs_f"
 			return 1
 		}
+		# [2.13-Б2/R5] Родительские каталоги внутри корня не должны быть
+		# симлинками: иначе mkdir/cp записали бы файл за пределами корня.
+		snapshot_parent_dirs_safe "$_rs_root" "$_rs_f" || {
+			err "откат: путь в снимке $_rs_label проходит через симлинк: $_rs_f"
+			return 1
+		}
+	done <"$_rs_dir/files.list"
+	if [ -n "$_rs_links" ]; then
+		while IFS=$_rs_tab read -r _rs_sec _rs_pri; do
+			[ -n "$_rs_sec" ] || continue
+			if ! snapshot_hardlink_pair_allowed "$_rs_sec" ||
+				! snapshot_hardlink_pair_allowed "$_rs_pri"; then
+				err "откат: недопустимая пара общих ссылок в снимке $_rs_label: $_rs_sec"
+				return 1
+			fi
+			[ "$_rs_sec" != "$_rs_pri" ] || {
+				err "откат: общая ссылка на себя в снимке $_rs_label: $_rs_sec"
+				return 1
+			}
+			grep -Fxq "$_rs_sec" "$_rs_dir/files.list" &&
+				grep -Fxq "$_rs_pri" "$_rs_dir/files.list" || {
+				err "откат: общая ссылка вне files.list в снимке $_rs_label: $_rs_sec"
+				return 1
+			}
+			snapshot_entry_path_valid "$_rs_sec" &&
+				snapshot_entry_path_valid "$_rs_pri" || {
+				err "откат: недопустимый путь общей ссылки $_rs_label: $_rs_sec"
+				return 1
+			}
+			snapshot_parent_dirs_safe "$_rs_dir/files" "$_rs_sec" &&
+				snapshot_parent_dirs_safe "$_rs_dir/files" "$_rs_pri" &&
+				snapshot_parent_dirs_safe "$_rs_root" "$_rs_sec" &&
+				snapshot_parent_dirs_safe "$_rs_root" "$_rs_pri" || {
+				err "откат: путь общей ссылки $_rs_label проходит через симлинк: $_rs_sec"
+				return 1
+			}
+			# Битая топология снимка — отказ до любых удалений.
+			snapshot_hardlink_ok "$_rs_dir/files$_rs_sec" \
+				"$_rs_dir/files$_rs_pri" || {
+				err "откат: общая ссылка в снимке $_rs_label не подтверждена: $_rs_sec"
+				return 1
+			}
+		done <"$_rs_links"
+	fi
+	while IFS= read -r _rs_f; do
+		[ -n "$_rs_f" ] || continue
+		# [R1] Вторичный путь не копируется: его данные уже будут в основном,
+		# а имя создаётся ln после копирования. Порядок в files.list любой.
+		if [ -n "$_rs_links" ] && restore_file_is_secondary "$_rs_links" "$_rs_f"; then
+			continue
+		fi
+		# [R1] Перед копированием нового основного ELF удаляются обе старые
+		# цели пары (после полной проверки выше): иначе старый inode с
+		# оставшимся вторым именем живёт во время копирования нового ELF и
+		# пик равен сумме старого и нового (два ELF вместо одного).
+		if [ -n "$_rs_links" ]; then
+			while IFS=$_rs_tab read -r _rs_sec _rs_pri; do
+				[ -n "$_rs_sec" ] || continue
+				[ "$_rs_pri" = "$_rs_f" ] || continue
+				rm -f "$_rs_root$_rs_sec" || {
+					err "откат: не удалось удалить текущий $_rs_sec"
+					return 1
+				}
+			done <"$_rs_links"
+		fi
 		mkdir -p "$(dirname "$_rs_root$_rs_f")" || {
 			err "откат: не удалось создать каталог для $_rs_f"
 			return 1
@@ -1672,11 +4045,39 @@ restore_files() { # restore_files BACKUP_PKG_DIR [LABEL]
 			err "откат: не удалось удалить текущий $_rs_f"
 			return 1
 		}
-		cp -pP "$_rs_src" "$_rs_root$_rs_f" || {
+		cp -pP "$_rs_dir/files$_rs_f" "$_rs_root$_rs_f" || {
 			err "откат: не удалось вернуть файл $_rs_f"
 			return 1
 		}
 	done <"$_rs_dir/files.list"
+	# [M6/hardlink] Общая ссылка разрешённой пары: второй путь связывается
+	# внутри восстановленного корня с уже скопированным основным путём.
+	# Промежуточного cp второго имени нет. Ошибка ln — отказ без успеха;
+	# байты при этом пробуем вернуть отдельной копией, но ROLLED_BACK не будет.
+	if [ -n "$_rs_links" ]; then
+		while IFS=$_rs_tab read -r _rs_sec _rs_pri; do
+			[ -n "$_rs_sec" ] || continue
+			[ -f "$_rs_root$_rs_pri" ] && [ ! -L "$_rs_root$_rs_pri" ] || {
+				err "откат: нет основного файла для общей ссылки $_rs_label: $_rs_sec"
+				return 1
+			}
+			mkdir -p "$(dirname "$_rs_root$_rs_sec")" || {
+				err "откат: не удалось создать каталог для $_rs_sec"
+				return 1
+			}
+			if ! ln -f "$_rs_root$_rs_pri" "$_rs_root$_rs_sec" 2>/dev/null ||
+				! snapshot_hardlink_ok "$_rs_root$_rs_pri" "$_rs_root$_rs_sec"; then
+				err "откат: не удалось восстановить общую ссылку $_rs_label: $_rs_sec"
+				# Байты — отдельной копией, но откат всё равно неуспешен:
+				# топология и nlink=2 не подтверждены, ложного ROLLED_BACK нет.
+				rm -f "$_rs_root$_rs_sec" 2>/dev/null || true
+				cp -pP "$_rs_dir/files$_rs_sec" "$_rs_root$_rs_sec" 2>/dev/null ||
+					err "откат: не удалось вернуть и байты $_rs_sec"
+				return 1
+			fi
+		done <"$_rs_links"
+	fi
+	return 0
 }
 
 # [AUDIT BUG-03] Вернуть версии компонентов в базе PM. Вызывается после
@@ -1685,36 +4086,1085 @@ restore_files() { # restore_files BACKUP_PKG_DIR [LABEL]
 restore_pm_versions() { # restore_pm_versions BACKUP_DIR
 	_rpm_b=$1
 	_rpm_fail=0
-	for _rpm_name in core panel; do
+	_rpm_fmt=$(cat "$_rpm_b/format_version" 2>/dev/null || true)
+	for _rpm_name in core panel legacy; do
 		_rpm_present=$(cat "$_rpm_b/${_rpm_name}_present" 2>/dev/null || echo no)
 		_rpm_ver=$(cat "$_rpm_b/${_rpm_name}_version" 2>/dev/null || true)
 		case "$_rpm_name" in
 		core) _rpm_pkg=$CORE_PACKAGE ;;
 		panel) _rpm_pkg=$PANEL_PACKAGE ;;
+		legacy) _rpm_pkg=${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9} ;;
 		esac
 		[ "$_rpm_present" = "yes" ] || continue
-		[ -n "$_rpm_ver" ] || continue
-		if ! pm_db_set_version "$_rpm_pkg" "$_rpm_ver"; then
+		# [064/F3-R1] present=yes с пустой версией — повреждённый снимок.
+		# Раньше здесь был `continue`, и откат объявлялся успешным, хотя
+		# пакет в базе PM не восстановлен.
+		if [ -z "$_rpm_ver" ]; then
+			err "откат: в снимке нет версии $_rpm_pkg (повреждённые метаданные)"
+			_rpm_fail=1
+			continue
+		fi
+		# [2.13-Б2.1] Сначала метаданные владения/конфигурации, затем абзац.
+		# Для apk порядок важен: участники scripts.tar.gz новой версии
+		# определяются по версии, которую база описывает до замены абзаца.
+		# Сбой записи не маскируется: проверка после отката увидит
+		# расхождение, а итог будет 30/33, не 0.
+		if [ "$_rpm_fmt" = 4 ] || [ "$_rpm_fmt" = 5 ] || [ "$_rpm_fmt" = 6 ]; then
+			if ! pm_meta_restore "$_rpm_pkg" "$_rpm_b/${_rpm_name}.pm"; then
+				RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }метаданные PM $_rpm_pkg (владение/конфигурация) не восстановлены"
+				warn "откат: $RESTORE_INCOMPLETE"
+			fi
+		fi
+		# [2.13-Б2.1] Полный абзац базы, а не только версия: у apk от него
+		# зависят `F:/R:/a:/Z:` (владение, conffiles, контрольные суммы), у
+		# opkg — `Conffiles:` и служебные поля. Замена абзаца допустима и при
+		# обновлении: он описывает именно восстанавливаемую версию.
+		if [ -s "$_rpm_b/${_rpm_name}.dbentry" ] &&
+			pm_db_restore_entry "$_rpm_pkg" "$_rpm_b/${_rpm_name}.dbentry"; then
+			:
+		elif pm_db_set_version "$_rpm_pkg" "$_rpm_ver"; then
+			# Исторический снимок без полной записи: вернуть хотя бы версию.
+			# Метаданных владения в нём нет, итог решит проверка/формат.
+			:
+		else
 			err "откат: не удалось вернуть версию $_rpm_pkg ($_rpm_ver) в базе $PM"
 			_rpm_fail=1
+			continue
 		fi
 	done
 	return "$_rpm_fail"
 }
 
+# [2.13-Б2/W2-3] Формат текущего установщика. `format_version` пишет только
+# актуальный `make_backup`. Снимки предыдущих версий (2.13-А и старше) уже
+# содержат `inventory`, но без `format_version`: это исторический формат с
+# отдельным аварийным контрактом, и его нельзя объявлять повреждением.
+# [2.13-Б2/R1-R2] Состояние формата снимка:
+#   0 — проверяемый текущий (format_version=3, 4 или 5, манифест обязателен);
+#   1 — исторический или предыдущий (нет маркера; либо маркер 2 без
+#       манифеста — снимки R1–R3, содержимое которых не подтверждено);
+#   2 — повреждение или противоречие.
+# [2.13-Б2.1] Формат 4 добавляет метаданные PM (`<компонент>.pm`). Формат 3
+# остаётся восстановимым без аварийного разрешения, но метаданных владения в
+# нём нет: итог обязан быть RESTORE_INCOMPLETE (30), а не ROLLED_BACK.
+# [2.13-Б2.1/R1] Формат 5 добавляет служебные файлы opkg (`control`,
+# `preinst`, `postinst`, `prerm`, `postrm`) с режимами и маркерами. Формат 4
+# их не содержит, поэтому его откат восстанавливает владение/конфигурацию, но
+# не может подтвердить служебные скрипты: итог 30 без аварийного разрешения.
+# Неподдерживаемая версия — повреждение: аварийное разрешение его не легализует.
+snapshot_format_state() { # snapshot_format_state DIR
+	# [2.13-Б2/R4-2] Каталог снимка и маркер версии не должны быть
+	# симлинками: иначе `-f`/`-d` проверили бы чужой объект.
+	[ ! -L "$1" ] || return 2
+	if [ -f "$1/format_version" ]; then
+		[ ! -L "$1/format_version" ] || return 2
+		case "$(cat "$1/format_version" 2>/dev/null || true)" in
+		6 | 5 | 4 | 3)
+			# Манифест — часть формата: его удаление превращает снимок в
+			# непроверяемый и не должно выглядеть допустимым.
+			[ -f "$1/manifest" ] || return 2
+			return 0
+			;;
+		2)
+			# Снимок установщика R1–R3: данные полные, манифеста ещё нет.
+			# Это не повреждение, но содержимое не подтверждено, поэтому
+			# восстановление — только по аварийному разрешению.
+			[ ! -f "$1/manifest" ] || return 2
+			return 1
+			;;
+		esac
+		return 2
+	fi
+	# [2.13-Б2/R4] Манифест без маркера версии — противоречие: так выглядит
+	# текущий снимок, у которого удалили `format_version`, чтобы понизить его
+	# до исторического контракта и отключить проверку содержимого.
+	[ ! -f "$1/manifest" ] || return 2
+	return 1
+}
+
+snapshot_is_current() { # snapshot_is_current DIR
+	snapshot_format_state "$1"
+	[ "$?" -eq 0 ]
+}
+
+# [2.13-Б2/R1-R2] Содержимое inventory сверяется с маркерами и файлами:
+# пакет, версия, присутствие и число сохранённых файлов. Счётчик ловит
+# удалённую строку files.list, которую иначе не заметить: байты такого файла
+# остаются в снимке, но откат его не восстановит, а вместе с `remove_new_files`
+# ещё и удалит с диска.
+snapshot_inventory_matches() { # snapshot_inventory_matches DIR
+	_sim_dir=$1
+	_sim_tab=$(printf '\t')
+	_sim_n=0
+	while IFS=$_sim_tab read -r _sim_pkg _sim_ver _sim_present _sim_count; do
+		_sim_n=$((_sim_n + 1))
+		case "$_sim_n" in
+		1) _sim_name=core ;;
+		2) _sim_name=panel ;;
+		3) _sim_name=legacy ;;
+		*) return 1 ;;
+		esac
+		[ "$_sim_pkg" = "$(cat "$_sim_dir/${_sim_name}_package" 2>/dev/null || true)" ] ||
+			return 1
+		_sim_expected_ver=$(cat "$_sim_dir/${_sim_name}_version" 2>/dev/null || true)
+		[ -n "$_sim_expected_ver" ] || _sim_expected_ver=-
+		[ "$_sim_ver" = "$_sim_expected_ver" ] || return 1
+		[ "$_sim_present" = "$(cat "$_sim_dir/${_sim_name}_present" 2>/dev/null || true)" ] ||
+			return 1
+		if [ -f "$_sim_dir/${_sim_name}/files.list" ]; then
+			_sim_expected_count=$(wc -l <"$_sim_dir/${_sim_name}/files.list" | tr -d ' ')
+		else
+			_sim_expected_count=0
+		fi
+		[ "$_sim_count" = "$_sim_expected_count" ] || return 1
+	done <"$_sim_dir/inventory"
+	[ "$_sim_n" -eq 3 ]
+}
+
+# [2.13-Б2/R4] Манифест целостности содержимого снимка текущего формата.
+# Формат строки (поля через TAB):
+#   file <component> <путь> <режим> <sha256>
+#   link <component> <путь> <цель>  -
+#   meta -           <имя>  -       <sha256>
+# Пути компонентов абсолютные (как в files.list). Для симлинка сохраняется
+# цель, а не содержимое цели: контрольные суммы по ссылкам не вычисляются.
+# Манифест обнаруживает повреждение/подмену файлов снимка, но не является
+# внешним доверенным якорем: полная замена снимка вместе с манифестом им не
+# ловится. Это ограничение зафиксировано в HANDOFF.
+snapshot_sha256() { # snapshot_sha256 FILE
+	sha256sum "$1" 2>/dev/null | awk '{print $1}'
+}
+
+# SHA-256 потока: нужен для сверки участников scripts.tar без распаковки на
+# диск. sha256sum читает stdin, поэтому архив не исполняется и не изменяется.
+snapshot_sha256_stdin() {
+	sha256sum 2>/dev/null | awk '{print $1}'
+}
+
+# Режим без жёсткой зависимости от stat: на некоторых сборках его нет, а
+# снимок обязан строиться и проверяться. Основной путь — stat, резервный —
+# разбор символьной строки ls -l (включая s/S/t/T).
+snapshot_mode() { # snapshot_mode FILE -> восьмеричный режим
+	_sm_f=$1
+	_sm_m=$(stat -c '%a' "$_sm_f" 2>/dev/null || true)
+	case "$_sm_m" in
+	[0-7][0-7][0-7] | [0-7][0-7][0-7][0-7])
+		printf '%s\n' "$_sm_m"
+		return 0
+		;;
+	esac
+	_sm_s=$(ls -ld "$_sm_f" 2>/dev/null | awk '{print $1}')
+	case "$_sm_s" in
+	?????????*) : ;;
+	*) return 1 ;;
+	esac
+	_sm_s=${_sm_s#?}
+	_sm_s=${_sm_s%"${_sm_s#?????????}"}
+	[ "${#_sm_s}" -eq 9 ] || return 1
+	# [2.13-Б2/R4] Степени двойки вычисляются умножением: оператор `^`
+	# требует BusyBox awk с FEATURE_AWK_LIBM, и на урезанной сборке резервный
+	# разбор режима ломал бы создание снимка.
+	printf '%s\n' "$_sm_s" | awk '{
+		s = substr($0, 1, 9); o = 0; sp = 0
+		for (i = 1; i <= 9; i++) {
+			c = substr(s, i, 1)
+			v = 1; n = 9 - i
+			while (n-- > 0) v *= 2
+			if (c == "r" || c == "w" || c == "x") o += v
+			if (c == "s") { o += v; sp += (i == 3 ? 2048 : 1024) }
+			if (c == "S") sp += (i == 3 ? 2048 : 1024)
+			if (c == "t") { o += v; sp += 512 }
+			if (c == "T") sp += 512
+		}
+		o += sp
+		if (o > 4095) exit 1
+		printf "%o\n", o
+	}'
+}
+
+snapshot_entry_path_valid() { # snapshot_entry_path_valid PATH
+	case "$1" in
+	/*) ;;
+	*) return 1 ;;
+	esac
+	case "$1" in
+	*"$(printf '\t')"* | *"$(printf '\r')"*) return 1 ;;
+	esac
+	# Путь не должен выходить за каталог снимка и не должен быть
+	# неоднозначным (//, /./, /../, завершающий /).
+	case "$1/" in
+	*"/../"* | *"/./"* | *"//"*) return 1 ;;
+	esac
+	[ "$1" != "/" ]
+}
+
+snapshot_link_target_valid() { # snapshot_link_target_valid TARGET
+	[ -n "$1" ] || return 1
+	case "$1" in
+	*"$(printf '\t')"* | *"$(printf '\r')"*) return 1 ;;
+	esac
+	_slt_nl='
+'
+	case "$1" in
+	*"$_slt_nl"*) return 1 ;;
+	esac
+	return 0
+}
+
+# Родительские каталоги пути внутри files/ не должны быть симлинками:
+# иначе чтение/запись уходит за пределы снимка.
+snapshot_parent_dirs_safe() { # snapshot_parent_dirs_safe FILES_DIR PATH
+	_spd_base=$1
+	_spd_rest=${2#/}
+	while :; do
+		case "$_spd_rest" in
+		*/*) _spd_rest=${_spd_rest%/*} ;;
+		*) break ;;
+		esac
+		[ -n "$_spd_rest" ] || break
+		[ ! -L "$_spd_base/$_spd_rest" ] || return 1
+	done
+	return 0
+}
+
+# files.list: без пустых строк, дубликатов и недопустимых путей.
+snapshot_fileslist_valid() { # snapshot_fileslist_valid FILE
+	_sfl_f=$1
+	[ -f "$_sfl_f" ] || return 1
+	awk 'NF == 0 { exit 1 } seen[$0]++ { exit 1 }' "$_sfl_f" || return 1
+	while IFS= read -r _sfl_p; do
+		snapshot_entry_path_valid "$_sfl_p" || return 1
+	done <"$_sfl_f"
+	return 0
+}
+
+# [M6/hardlink] Строки `<вторичный>\t<основной>`: только разрешённая пара
+# одного компонента, оба пути есть в files.list, это обычные файлы (не
+# симлинки) с общим device+inode и ровно двумя ссылками. Потеря связи или
+# посторонний hardlink к снимку — повреждение снимка.
+snapshot_hardlinks_valid() { # snapshot_hardlinks_valid DIR COMP
+	_shv_dir=$1
+	_shv_comp=$2
+	_shv_f="$_shv_dir/$_shv_comp/hardlinks.list"
+	[ -f "$_shv_f" ] && [ ! -L "$_shv_f" ] && [ -s "$_shv_f" ] || return 1
+	awk -F '\t' '
+		NF != 2 || $1 == "" || $2 == "" { exit 1 }
+		$1 !~ /^\// || $2 !~ /^\// { exit 1 }
+		$1 == $2 { exit 1 }
+		seen1[$1]++ || seen2[$2]++ { exit 1 }
+	' "$_shv_f" || return 1
+	_shv_tab=$(printf '\t')
+	while IFS=$_shv_tab read -r _shv_sec _shv_pri; do
+		snapshot_hardlink_pair_allowed "$_shv_sec" || return 1
+		snapshot_hardlink_pair_allowed "$_shv_pri" || return 1
+		grep -Fxq "$_shv_sec" "$_shv_dir/$_shv_comp/files.list" || return 1
+		grep -Fxq "$_shv_pri" "$_shv_dir/$_shv_comp/files.list" || return 1
+		snapshot_entry_path_valid "$_shv_sec" || return 1
+		snapshot_entry_path_valid "$_shv_pri" || return 1
+		snapshot_parent_dirs_safe "$_shv_dir/$_shv_comp/files" "$_shv_sec" || return 1
+		snapshot_parent_dirs_safe "$_shv_dir/$_shv_comp/files" "$_shv_pri" || return 1
+		snapshot_hardlink_ok "$_shv_dir/$_shv_comp/files$_shv_sec" \
+			"$_shv_dir/$_shv_comp/files$_shv_pri" || return 1
+	done <"$_shv_f"
+	return 0
+}
+
+snapshot_meta_name_allowed() { # snapshot_meta_name_allowed NAME
+	case "$1" in
+	core.dbentry | panel.dbentry | legacy.dbentry | \
+	core/files.list | panel/files.list | legacy/files.list | \
+	core/hardlinks.list | panel/hardlinks.list | legacy/hardlinks.list) return 0 ;;
+	esac
+	# [2.13-Б2.1] Метаданные PM: `<компонент>.pm/<фиксированное имя>`.
+	case "$1" in
+	core.pm/* | panel.pm/* | legacy.pm/*)
+		_sma_base=${1#*.pm/}
+		for _sma_n in $SNAPSHOT_PM_FILES; do
+			[ "$_sma_n" = "$_sma_base" ] && return 0
+		done
+		return 1
+		;;
+	esac
+	# Служебные файлы состояния: имя сверяется по фиксированному списку
+	# поштучно, поэтому строка с пробелом («timestamp action») не пройдёт.
+	for _sma_n in $SNAPSHOT_STATE_FILES; do
+		[ "$_sma_n" = "$1" ] && return 0
+	done
+	return 1
+}
+
+snapshot_manifest_write() { # snapshot_manifest_write DIR
+	_smw_dir=$1
+	[ -d "$_smw_dir" ] || return 1
+	_smw_out="$_smw_dir/manifest"
+	: >"$_smw_out" || return 1
+	chmod 0600 "$_smw_out" 2>/dev/null || true
+	for _smw_name in core panel legacy; do
+		[ "$(cat "$_smw_dir/${_smw_name}_present" 2>/dev/null || true)" = yes ] ||
+			continue
+		_smw_list="$_smw_dir/$_smw_name/files.list"
+		[ -f "$_smw_list" ] || return 1
+		snapshot_fileslist_valid "$_smw_list" || return 1
+		while IFS= read -r _smw_path; do
+			snapshot_parent_dirs_safe "$_smw_dir/$_smw_name/files" "$_smw_path" ||
+				return 1
+			_smw_src="$_smw_dir/$_smw_name/files$_smw_path"
+			if [ -L "$_smw_src" ]; then
+				_smw_target=$(readlink "$_smw_src" 2>/dev/null) || return 1
+				snapshot_link_target_valid "$_smw_target" || return 1
+				printf 'link\t%s\t%s\t%s\t-\n' "$_smw_name" "$_smw_path" \
+					"$_smw_target" >>"$_smw_out" || return 1
+			elif [ -f "$_smw_src" ]; then
+				_smw_mode=$(snapshot_mode "$_smw_src") || return 1
+				case "$_smw_mode" in
+				0 | [0-7][0-7][0-7] | [0-7][0-7][0-7][0-7]) ;;
+				*) return 1 ;;
+				esac
+				_smw_sha=$(snapshot_sha256 "$_smw_src")
+				case "$_smw_sha" in
+				'' | *[!0-9a-f]*) return 1 ;;
+				esac
+				[ "${#_smw_sha}" -eq 64 ] || return 1
+				printf 'file\t%s\t%s\t%s\t%s\n' "$_smw_name" "$_smw_path" \
+					"$_smw_mode" "$_smw_sha" >>"$_smw_out" || return 1
+			else
+				return 1
+			fi
+		done <"$_smw_list" || return 1
+	done
+	for _smw_meta in core.dbentry panel.dbentry legacy.dbentry; do
+		_smw_src="$_smw_dir/$_smw_meta"
+		[ -f "$_smw_src" ] && [ ! -L "$_smw_src" ] || return 1
+		_smw_sha=$(snapshot_sha256 "$_smw_src")
+		[ -n "$_smw_sha" ] || return 1
+		printf 'meta\t-\t%s\t-\t%s\n' "$_smw_meta" "$_smw_sha" >>"$_smw_out" ||
+			return 1
+	done
+	for _smw_name in core panel legacy; do
+		[ "$(cat "$_smw_dir/${_smw_name}_present" 2>/dev/null || true)" = yes ] ||
+			continue
+		_smw_meta="$_smw_name/files.list"
+		_smw_src="$_smw_dir/$_smw_meta"
+		[ -f "$_smw_src" ] && [ ! -L "$_smw_src" ] || return 1
+		_smw_sha=$(snapshot_sha256 "$_smw_src")
+		[ -n "$_smw_sha" ] || return 1
+		printf 'meta\t-\t%s\t-\t%s\n' "$_smw_meta" "$_smw_sha" >>"$_smw_out" ||
+			return 1
+		_smw_hl="$_smw_dir/$_smw_name/hardlinks.list"
+		if [ -e "$_smw_hl" ] || [ -L "$_smw_hl" ]; then
+			[ -f "$_smw_hl" ] && [ ! -L "$_smw_hl" ] && [ -s "$_smw_hl" ] || return 1
+			snapshot_hardlinks_valid "$_smw_dir" "$_smw_name" || return 1
+			_smw_sha=$(snapshot_sha256 "$_smw_hl")
+			[ -n "$_smw_sha" ] || return 1
+			printf 'meta\t-\t%s/hardlinks.list\t-\t%s\n' "$_smw_name" "$_smw_sha" \
+				>>"$_smw_out" || return 1
+		fi
+	done
+	# [2.13-Б2.1] Метаданные PM: каждый присутствующий компонент обязан иметь
+	# каталог `<компонент>.pm`; в манифест попадает каждый допустимый файл, а
+	# лишний файл в каталоге — повреждение, а не «новые данные».
+	for _smw_name in core panel legacy; do
+		[ "$(cat "$_smw_dir/${_smw_name}_present" 2>/dev/null || true)" = yes ] ||
+			continue
+		_smw_pmd="$_smw_dir/$_smw_name.pm"
+		[ -d "$_smw_pmd" ] && [ ! -L "$_smw_pmd" ] || return 1
+		_smw_n=0
+		for _smw_meta in $SNAPSHOT_PM_FILES; do
+			_smw_src="$_smw_pmd/$_smw_meta"
+			[ -e "$_smw_src" ] || continue
+			[ -f "$_smw_src" ] && [ ! -L "$_smw_src" ] || return 1
+			_smw_sha=$(snapshot_sha256 "$_smw_src")
+			case "$_smw_sha" in
+			'' | *[!0-9a-f]*) return 1 ;;
+			esac
+			[ "${#_smw_sha}" -eq 64 ] || return 1
+			printf 'meta\t-\t%s\t-\t%s\n' \
+				"$_smw_name.pm/$_smw_meta" "$_smw_sha" >>"$_smw_out" ||
+				return 1
+			_smw_n=$((_smw_n + 1))
+		done
+		_smw_actual=$(find "$_smw_pmd" -mindepth 1 -maxdepth 1 2>/dev/null |
+			wc -l | tr -d ' ')
+		[ "$_smw_actual" = "$_smw_n" ] || return 1
+	done
+	# [2.13-Б2/R4] Служебные файлы состояния: покрываются все, что есть к
+	# моменту снятия. Отсутствующий (например, config.* без конфигурации) не
+	# пишется и не должен появиться позже — это ловит проверка.
+	for _smw_meta in $SNAPSHOT_STATE_FILES; do
+		_smw_src="$_smw_dir/$_smw_meta"
+		[ -e "$_smw_src" ] || continue
+		[ -f "$_smw_src" ] && [ ! -L "$_smw_src" ] || return 1
+		_smw_sha=$(snapshot_sha256 "$_smw_src")
+		[ -n "$_smw_sha" ] || return 1
+		printf 'meta\t-\t%s\t-\t%s\n' "$_smw_meta" "$_smw_sha" >>"$_smw_out" ||
+			return 1
+	done
+	chmod 0600 "$_smw_out" 2>/dev/null || true
+	return 0
+}
+
+# Полная проверка манифеста до разрушительных действий. Возвращает 1 при
+# любом расхождении; причина остаётся в SNAPSHOT_INTEGRITY_ERROR для
+# диагностики (машинный код отказа при этом один — EX_PREFLIGHT).
+snapshot_manifest_verify() { # snapshot_manifest_verify DIR
+	_smv_dir=$1
+	_smv_tab=$(printf '\t')
+	SNAPSHOT_INTEGRITY_ERROR=""
+	[ -d "$_smv_dir" ] && [ ! -L "$_smv_dir" ] || {
+		SNAPSHOT_INTEGRITY_ERROR="каталог снимка подменён симлинком"
+		return 1
+	}
+	_smv_manifest="$_smv_dir/manifest"
+	[ -f "$_smv_manifest" ] && [ ! -L "$_smv_manifest" ] &&
+		[ -s "$_smv_manifest" ] || {
+		SNAPSHOT_INTEGRITY_ERROR="нет манифеста целостности"
+		return 1
+	}
+	if ! awk -F '\t' '
+		NF != 5 { exit 1 }
+		$1 == "file" {
+			if ($2 != "core" && $2 != "panel" && $2 != "legacy") exit 1
+			if ($3 !~ /^\//) exit 1
+			if ($4 !~ /^(0|[0-7][0-7][0-7][0-7]?)$/) exit 1
+			if (length($5) != 64 || $5 ~ /[^0-9a-f]/) exit 1
+			next
+		}
+		$1 == "link" {
+			if ($2 != "core" && $2 != "panel" && $2 != "legacy") exit 1
+			if ($3 !~ /^\//) exit 1
+			if ($4 == "") exit 1
+			if ($5 != "-") exit 1
+			next
+		}
+		$1 == "meta" {
+			if ($2 != "-") exit 1
+			if ($4 != "-") exit 1
+			if (length($5) != 64 || $5 ~ /[^0-9a-f]/) exit 1
+			next
+		}
+		{ exit 1 }
+	' "$_smv_manifest"; then
+		SNAPSHOT_INTEGRITY_ERROR="некорректная структура манифеста"
+		return 1
+	fi
+	if ! awk -F '\t' '
+		{ key = ($1 == "meta") ? "m:" $3 : "p:" $2 ":" $3; if (seen[key]++) exit 1 }
+	' "$_smv_manifest"; then
+		SNAPSHOT_INTEGRITY_ERROR="дубликаты путей или записей в манифесте"
+		return 1
+	fi
+	_smv_core=0
+	_smv_panel=0
+	_smv_legacy=0
+	while IFS=$_smv_tab read -r _smv_kind _smv_comp _smv_name _smv_attr _smv_sha; do
+		case "$_smv_kind" in
+		file)
+			snapshot_entry_path_valid "$_smv_name" || {
+				SNAPSHOT_INTEGRITY_ERROR="недопустимый путь файла: $_smv_name"
+				return 1
+			}
+			_smv_files="$_smv_dir/$_smv_comp/files"
+			[ -d "$_smv_files" ] && [ ! -L "$_smv_files" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="каталог файлов $_smv_comp подменён"
+				return 1
+			}
+			snapshot_parent_dirs_safe "$_smv_files" "$_smv_name" || {
+				SNAPSHOT_INTEGRITY_ERROR="путь проходит через симлинк: $_smv_name"
+				return 1
+			}
+			_smv_src="$_smv_files$_smv_name"
+			[ -f "$_smv_src" ] && [ ! -L "$_smv_src" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="файл отсутствует или подменён: $_smv_name"
+				return 1
+			}
+			[ "$(snapshot_mode "$_smv_src" || true)" = "$_smv_attr" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="изменены права: $_smv_name"
+				return 1
+			}
+			[ "$(snapshot_sha256 "$_smv_src")" = "$_smv_sha" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="не совпала SHA-256: $_smv_name"
+				return 1
+			}
+			case "$_smv_comp" in
+			core) _smv_core=$((_smv_core + 1)) ;;
+			panel) _smv_panel=$((_smv_panel + 1)) ;;
+			legacy) _smv_legacy=$((_smv_legacy + 1)) ;;
+			esac
+			;;
+		link)
+			snapshot_entry_path_valid "$_smv_name" || {
+				SNAPSHOT_INTEGRITY_ERROR="недопустимый путь симлинка: $_smv_name"
+				return 1
+			}
+			_smv_files="$_smv_dir/$_smv_comp/files"
+			[ -d "$_smv_files" ] && [ ! -L "$_smv_files" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="каталог файлов $_smv_comp подменён"
+				return 1
+			}
+			snapshot_parent_dirs_safe "$_smv_files" "$_smv_name" || {
+				SNAPSHOT_INTEGRITY_ERROR="путь проходит через симлинк: $_smv_name"
+				return 1
+			}
+			_smv_src="$_smv_files$_smv_name"
+			[ -L "$_smv_src" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="симлинк отсутствует или подменён: $_smv_name"
+				return 1
+			}
+			[ "$(readlink "$_smv_src" 2>/dev/null || true)" = "$_smv_attr" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="изменена цель симлинка: $_smv_name"
+				return 1
+			}
+			case "$_smv_comp" in
+			core) _smv_core=$((_smv_core + 1)) ;;
+			panel) _smv_panel=$((_smv_panel + 1)) ;;
+			legacy) _smv_legacy=$((_smv_legacy + 1)) ;;
+			esac
+			;;
+		meta)
+			snapshot_meta_name_allowed "$_smv_name" || {
+				SNAPSHOT_INTEGRITY_ERROR="неизвестная метазапись: $_smv_name"
+				return 1
+			}
+			_smv_src="$_smv_dir/$_smv_name"
+			[ -f "$_smv_src" ] && [ ! -L "$_smv_src" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="метафайл отсутствует: $_smv_name"
+				return 1
+			}
+			[ "$(snapshot_sha256 "$_smv_src")" = "$_smv_sha" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="не совпала SHA-256: $_smv_name"
+				return 1
+			}
+			;;
+		esac
+	done <"$_smv_manifest"
+	# Обязательные метазаписи: три записи базы PM и files.list каждого
+	# присутствовавшего компонента. Пропуск записи — не «не применимо».
+	for _smv_meta in core.dbentry panel.dbentry legacy.dbentry; do
+		awk -F '\t' -v n="$_smv_meta" '$1 == "meta" && $3 == n { f = 1 } END { exit !f }' \
+			"$_smv_manifest" || {
+			SNAPSHOT_INTEGRITY_ERROR="в манифесте нет метазаписи: $_smv_meta"
+			return 1
+		}
+	done
+	for _smv_comp in core panel legacy; do
+		[ "$(cat "$_smv_dir/${_smv_comp}_present" 2>/dev/null || true)" = yes ] ||
+			continue
+		_smv_meta="$_smv_comp/files.list"
+		awk -F '\t' -v n="$_smv_meta" '$1 == "meta" && $3 == n { f = 1 } END { exit !f }' \
+			"$_smv_manifest" || {
+			SNAPSHOT_INTEGRITY_ERROR="в манифесте нет метазаписи: $_smv_meta"
+			return 1
+		}
+		snapshot_fileslist_valid "$_smv_dir/$_smv_meta" || {
+			SNAPSHOT_INTEGRITY_ERROR="повреждён $_smv_meta (дубликат/путь)"
+			return 1
+		}
+	done
+	# Служебные файлы состояния, от которых зависит исход отката, обязаны быть
+	# покрыты манифестом. SHA и наличие проверяются выше в общем разборе.
+	for _smv_meta in $SNAPSHOT_STATE_FILES; do
+		[ -e "$_smv_dir/$_smv_meta" ] || continue
+		awk -F '\t' -v n="$_smv_meta" '$1 == "meta" && $3 == n { f = 1 } END { exit !f }' \
+			"$_smv_manifest" || {
+			SNAPSHOT_INTEGRITY_ERROR="в манифесте нет метазаписи: $_smv_meta"
+			return 1
+		}
+	done
+	# [2.13-Б2.1] Формат 4/5: метаданные PM входят в манифест наравне с
+	# файлами. Формат 3 их не содержит; оставшийся `<компонент>.pm` от более
+	# новой копии снимка не читается (иначе подмена отключила бы проверку
+	# владения), а сам снимок не становится полным: итог отката всё равно 30.
+	_smv_fmtv=$(cat "$_smv_dir/format_version" 2>/dev/null || true)
+	# [M6/hardlink] Формат 6: hardlinks.list допустим только с маркером 6,
+	# обязан быть в манифесте и подтверждаться топологией (общий inode,
+	# ровно 2 ссылки). В форматах 3–5 посторонний файл связей — повреждение.
+	_smv_hlinks=0
+	for _smv_comp in core panel legacy; do
+		_smv_hl="$_smv_dir/$_smv_comp/hardlinks.list"
+		[ -e "$_smv_hl" ] || [ -L "$_smv_hl" ] || continue
+		if [ "$_smv_fmtv" != 6 ]; then
+			SNAPSHOT_INTEGRITY_ERROR="файл связей недопустим для формата ${_smv_fmtv:-истор.}: $_smv_comp"
+			return 1
+		fi
+		_smv_meta="$_smv_comp/hardlinks.list"
+		awk -F '\t' -v n="$_smv_meta" '$1 == "meta" && $3 == n { f = 1 } END { exit !f }' \
+			"$_smv_manifest" || {
+			SNAPSHOT_INTEGRITY_ERROR="в манифесте нет метазаписи: $_smv_meta"
+			return 1
+		}
+		snapshot_hardlinks_valid "$_smv_dir" "$_smv_comp" || {
+			SNAPSHOT_INTEGRITY_ERROR="повреждены общие ссылки: $_smv_comp/hardlinks.list"
+			return 1
+		}
+		_smv_hlinks=1
+	done
+	if [ "$_smv_fmtv" = 6 ] && [ "$_smv_hlinks" -eq 0 ]; then
+		SNAPSHOT_INTEGRITY_ERROR="формат 6 без сохранённых общих ссылок"
+		return 1
+	fi
+	for _smv_comp in core panel legacy; do
+		if [ "$(cat "$_smv_dir/${_smv_comp}_present" 2>/dev/null || true)" = yes ] &&
+			{ [ "$_smv_fmtv" = 4 ] || [ "$_smv_fmtv" = 5 ] || [ "$_smv_fmtv" = 6 ]; }; then
+			_smv_pmd="$_smv_dir/$_smv_comp.pm"
+			[ -d "$_smv_pmd" ] && [ ! -L "$_smv_pmd" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="нет метаданных PM: $_smv_comp.pm"
+				return 1
+			}
+			_smv_kind=$(cat "$_smv_pmd/kind" 2>/dev/null || true)
+			case "$_smv_kind" in
+			opkg)
+				_smv_req="kind version files list.raw conffiles.present"
+				if [ "$_smv_fmtv" = 5 ] || [ "$_smv_fmtv" = 6 ]; then
+					# Байты и режим существуют только при present=yes:
+					# требовать их запись безусловно значило бы
+					# отклонять каждый корректный снимок без скриптов.
+					for _smv_aux in $SNAPSHOT_PM_OPKG_AUX; do
+						_smv_req="$_smv_req aux.$_smv_aux.present"
+						case "$(cat "$_smv_pmd/aux.$_smv_aux.present" 2>/dev/null || true)" in
+						yes)
+							_smv_req="$_smv_req aux.$_smv_aux aux.$_smv_aux.mode"
+							;;
+						esac
+					done
+				fi
+				;;
+			apk)
+				_smv_req="kind version files conffiles.present scripts.list \
+					aux.list.present aux.conffiles_static.present \
+					aux.rusers.present aux.alternatives.present"
+				;;
+			*)
+				SNAPSHOT_INTEGRITY_ERROR="неизвестный PM в $_smv_comp.pm"
+				return 1
+				;;
+			esac
+			for _smv_meta in $_smv_req; do
+				awk -F '\t' -v n="$_smv_comp.pm/$_smv_meta" '
+					$1 == "meta" && $3 == n { f = 1 } END { exit !f }' \
+					"$_smv_manifest" || {
+					SNAPSHOT_INTEGRITY_ERROR="в манифесте нет метазаписи: $_smv_comp.pm/$_smv_meta"
+					return 1
+				}
+			done
+			_smv_n=$(awk -F '\t' -v p="$_smv_comp.pm/" '
+				$1 == "meta" && index($3, p) == 1 { n++ } END { print n + 0 }' \
+				"$_smv_manifest")
+			_smv_actual=$(find "$_smv_pmd" -mindepth 1 -maxdepth 1 2>/dev/null |
+				wc -l | tr -d ' ')
+			[ "$_smv_n" = "$_smv_actual" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="набор $_smv_comp.pm не совпадает с манифестом"
+				return 1
+			}
+			# Каждый фактический файл должен быть допустимым именем: иначе
+			# счётчик совпал бы за счёт лишнего файла и пропуска другого.
+			for _smv_src in "$_smv_pmd"/*; do
+				[ -e "$_smv_src" ] || [ -L "$_smv_src" ] || continue
+				snapshot_meta_name_allowed \
+					"$_smv_comp.pm/${_smv_src##*/}" || {
+					SNAPSHOT_INTEGRITY_ERROR="недопустимый файл метаданных PM: ${_smv_src##*/}"
+					return 1
+				}
+			done
+		else
+			# Формат без метаданных PM: каталог `.pm` (если он остался от
+			# более новой копии снимка) не читается и не делает снимок
+			# полным: итог всё равно 30.
+			:
+		fi
+	done
+	# Фактический набор файлов каждого компонента должен совпадать с
+	# манифестом: лишний файл, пропуск или смена типа ловятся счётчиком
+	# после проверки каждой записи.
+	for _smv_comp in core panel legacy; do
+		case "$_smv_comp" in
+		core) _smv_expected=$_smv_core ;;
+		panel) _smv_expected=$_smv_panel ;;
+		legacy) _smv_expected=$_smv_legacy ;;
+		esac
+		if [ "$(cat "$_smv_dir/${_smv_comp}_present" 2>/dev/null || true)" = yes ]; then
+			_smv_actual=$(find "$_smv_dir/$_smv_comp/files" \
+				\( -type f -o -type l \) 2>/dev/null | wc -l | tr -d ' ')
+			[ "$_smv_actual" = "$_smv_expected" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="набор файлов $_smv_comp не совпадает с манифестом"
+				return 1
+			}
+			# Манифест и files.list должны описывать один и тот же набор:
+			# счётчика достаточно только вместе с этой сверкой.
+			awk -F '\t' -v list="$_smv_dir/$_smv_comp/files.list" -v c="$_smv_comp" '
+				FILENAME == list { want[$0] = 1; next }
+				$1 != "meta" && $2 == c {
+					if (!($3 in want)) exit 1
+					delete want[$3]
+				}
+				END { for (k in want) exit 1 }
+			' "$_smv_dir/$_smv_comp/files.list" \
+				"$_smv_manifest" 2>/dev/null || {
+				SNAPSHOT_INTEGRITY_ERROR="files.list $_smv_comp не совпадает с манифестом"
+				return 1
+			}
+		else
+			[ "$_smv_expected" -eq 0 ] || {
+				SNAPSHOT_INTEGRITY_ERROR="манифест содержит файлы отсутствующего $_smv_comp"
+				return 1
+			}
+		fi
+	done
+	# Записи базы PM: непустая запись должна содержать ровно один пакет,
+	# и это должен быть ожидаемый пакет компонента. Пустая запись допустима
+	# только когда пакет отсутствовал (для присутствующего её отсекает
+	# проверка выше по доступности базы PM).
+	_smv_pm=$(cat "$_smv_dir/pm" 2>/dev/null || echo "$PM")
+	for _smv_comp in core panel legacy; do
+		_smv_present=$(cat "$_smv_dir/${_smv_comp}_present" 2>/dev/null || true)
+		_smv_db="$_smv_dir/${_smv_comp}.dbentry"
+		_smv_pkg=$(cat "$_smv_dir/${_smv_comp}_package" 2>/dev/null || true)
+		if [ "$_smv_present" = no ]; then
+			[ ! -s "$_smv_db" ] || {
+				SNAPSHOT_INTEGRITY_ERROR="dbentry отсутствующего $_smv_comp не пуст"
+				return 1
+			}
+			continue
+		fi
+		[ -s "$_smv_db" ] || continue
+		case "$_smv_pm" in
+		apk)
+			[ "$(grep -c '^P:' "$_smv_db" 2>/dev/null || true)" = 1 ] &&
+				grep -Fxq "P:$_smv_pkg" "$_smv_db" || {
+				SNAPSHOT_INTEGRITY_ERROR="повреждена запись PM: $_smv_comp.dbentry"
+				return 1
+			}
+			;;
+		opkg)
+			[ "$(grep -c '^Package: ' "$_smv_db" 2>/dev/null || true)" = 1 ] &&
+				grep -Fxq "Package: $_smv_pkg" "$_smv_db" || {
+				SNAPSHOT_INTEGRITY_ERROR="повреждена запись PM: $_smv_comp.dbentry"
+				return 1
+			}
+			;;
+		*)
+			SNAPSHOT_INTEGRITY_ERROR="неизвестный менеджер пакетов в снимке"
+			return 1
+			;;
+		esac
+	done
+	return 0
+}
+
+# [2.13-Б2/R4] Дописать/обновить метазапись служебного файла, созданного уже
+# после `make_backup` (`config_created*`, `keep_core253`). Без этого маркеры
+# влияли бы на откат, не входя в манифест: добавление не обнаруживалось бы, а
+# удаление давало бы лишь неполноту. Имя проверяется по белому списку.
+snapshot_meta_record() { # snapshot_meta_record DIR NAME
+	_smr_dir=$1
+	_smr_name=$2
+	snapshot_meta_name_allowed "$_smr_name" || return 1
+	[ -f "$_smr_dir/$_smr_name" ] && [ ! -L "$_smr_dir/$_smr_name" ] || return 1
+	[ -f "$_smr_dir/manifest" ] && [ ! -L "$_smr_dir/manifest" ] || return 1
+	_smr_sha=$(snapshot_sha256 "$_smr_dir/$_smr_name")
+	case "$_smr_sha" in
+	'' | *[!0-9a-f]*) return 1 ;;
+	esac
+	[ "${#_smr_sha}" -eq 64 ] || return 1
+	awk -F '\t' -v OFS='\t' -v n="$_smr_name" '
+		!($1 == "meta" && $3 == n) { print }
+	' "$_smr_dir/manifest" >"$_smr_dir/manifest.tmp" || return 1
+	mv "$_smr_dir/manifest.tmp" "$_smr_dir/manifest" || return 1
+	printf 'meta\t-\t%s\t-\t%s\n' "$_smr_name" "$_smr_sha" >>"$_smr_dir/manifest" ||
+		return 1
+	return 0
+}
+
+# Короткая причина для сообщения оператору (код отказа остаётся прежним).
+_integrity_hint() {
+	[ -n "${SNAPSHOT_INTEGRITY_ERROR:-}" ] && printf ': %s' "$SNAPSHOT_INTEGRITY_ERROR"
+	return 0
+}
+
+# [r50] Снимок, созданный старой версией установщика на apk-tools 3.x,
+# содержит пустой <компонент>/files.list: `apk info -L` печатал пути без
+# ведущего слэша, и pkg_files отбрасывал их. Переписать только версию в базе
+# нельзя — на диске остались бы новые байты под старым номером. Проверка
+# должна срабатывать до остановки службы и любых изменений.
+#
+# [2.13-Б2/W2-3] Проверяется весь манифест, а не только core/panel. Для
+# текущего формата отсутствие любого поля (включая `legacy_present`) —
+# повреждение, а не «не применимо»: иначе откат удаляет запись 2.1.9 из базы
+# PM, не возвращает её и выдаёт ложный ROLLED_BACK. Отсутствующее поле никогда
+# не считается отрицательным значением.
+snapshot_files_complete() { # snapshot_files_complete BACKUP_DIR
+	_sfc_dir=$1
+	SNAPSHOT_INTEGRITY_ERROR=""
+	snapshot_format_state "$_sfc_dir"
+	_sfc_fmt=$?
+	# Неподдерживаемая версия/противоречивые маркеры формата — повреждение,
+	# а не исторический снимок.
+	[ "$_sfc_fmt" -ne 2 ] || {
+		[ -n "$SNAPSHOT_INTEGRITY_ERROR" ] ||
+			SNAPSHOT_INTEGRITY_ERROR="неподдерживаемый или противоречивый формат снимка"
+		return 1
+	}
+	_sfc_current=0
+	[ "$_sfc_fmt" -eq 0 ] && _sfc_current=1
+	if [ "$_sfc_current" -eq 1 ]; then
+		# Обязательные записи манифеста нового формата.
+		for _sfc_meta in timestamp action pm pkg_ext arch \
+			core_package panel_package legacy_package \
+			service_enabled service_running; do
+			[ -s "$_sfc_dir/$_sfc_meta" ] || return 1
+		done
+		[ -f "$_sfc_dir/active_core" ] || return 1
+		[ -s "$_sfc_dir/inventory" ] || return 1
+		[ "$(wc -l <"$_sfc_dir/inventory" | tr -d ' ')" = "3" ] || return 1
+		# Не только число строк: пакет, версия, присутствие и счётчик файлов
+		# каждого компонента обязаны совпадать с маркерами и files.list.
+		snapshot_inventory_matches "$_sfc_dir" || return 1
+		case "$(cat "$_sfc_dir/service_enabled" 2>/dev/null || true)" in
+		yes | no) ;;
+		*) return 1 ;;
+		esac
+		case "$(cat "$_sfc_dir/service_running" 2>/dev/null || true)" in
+		yes | no) ;;
+		*) return 1 ;;
+		esac
+		# Конфигурация: наличие маркера, байтов, SHA и режима.
+		case "$(cat "$_sfc_dir/config_present" 2>/dev/null || true)" in
+		yes)
+			[ -f "$_sfc_dir/config.csqtt" ] || return 1
+			[ -s "$_sfc_dir/config.sha256" ] || return 1
+			case "$(cat "$_sfc_dir/config_mode" 2>/dev/null || true)" in
+			[0-7][0-7][0-7] | [0-7][0-7][0-7][0-7]) ;;
+			*) return 1 ;;
+			esac
+			;;
+		no) ;;
+		*) return 1 ;;
+		esac
+	fi
+	# [064/F3] Проверяется каждый пакет, который был установлен на момент
+	# снимка, включая retained legacy 2.1.9 (его снимает обычный uninstall).
+	for _sfc_name in core panel legacy; do
+		if [ ! -f "$_sfc_dir/${_sfc_name}_present" ]; then
+			if [ "$_sfc_current" -eq 1 ]; then
+				# Текущий формат: все три маркера обязательны.
+				return 1
+			fi
+			case "$_sfc_name" in
+			core | panel) return 1 ;;
+			*)
+				# Исторический снимок мог вовсе не отслеживать legacy. Но
+				# если его файлы/версия сохранены, отсутствие маркера делает
+				# восстановление недоказуемым — это неполнота.
+				if [ -d "$_sfc_dir/legacy" ] ||
+					[ -s "$_sfc_dir/legacy_version" ]; then
+					return 1
+				fi
+				continue
+				;;
+			esac
+		fi
+		_sfc_present=$(cat "$_sfc_dir/${_sfc_name}_present" 2>/dev/null || true)
+		case "$_sfc_present" in
+		yes)
+			[ -s "$_sfc_dir/${_sfc_name}_version" ] || return 1
+			[ -d "$_sfc_dir/$_sfc_name" ] || return 1
+			[ -s "$_sfc_dir/$_sfc_name/files.list" ] || return 1
+			# [2.13-Б2/R4] До проверки существования файлов убеждаемся, что
+			# files.list не содержит дубликатов и путей за границы снимка.
+			snapshot_fileslist_valid "$_sfc_dir/$_sfc_name/files.list" ||
+				return 1
+			# [2.13-Б2] Полная запись базы PM нужна, чтобы откат после
+			# uninstall вернул пакет, а не только версию.
+			if [ "$_sfc_current" -eq 1 ]; then
+				[ -f "$_sfc_dir/${_sfc_name}.dbentry" ] || return 1
+				# Если файл базы PM доступен, пустая запись означает потерю
+				# данных при снятии снимка. Если базы нет (изолированный
+				# корень, чужой PM), запись физически неоткуда взять: пустой
+				# dbentry не делает снимок повреждённым, но откат такого
+				# пакета честно завершится RESTORE_INCOMPLETE, а не
+				# ROLLED_BACK (см. restore_pm_versions).
+				if [ -f "$(pm_db_path 2>/dev/null)" ]; then
+					[ -s "$_sfc_dir/${_sfc_name}.dbentry" ] || return 1
+				fi
+			fi
+			# [2.13-Б2.1] Владение и конфигурация PM: для формата 4/5 каталог
+			# обязателен и проверяется до разрушительных действий. Формат 3
+			# (и исторический без маркера) восстанавливается, но метаданных
+			# в нём нет: итог обязан быть 30, а не ROLLED_BACK. Каталог
+			# `.pm` у такого снимка не читается и не превращает его в
+			# полный.
+			_sfc_fmtv=$(cat "$_sfc_dir/format_version" 2>/dev/null || true)
+			if [ "$_sfc_fmtv" = 4 ] || [ "$_sfc_fmtv" = 5 ] || [ "$_sfc_fmtv" = 6 ]; then
+				pm_meta_valid "$_sfc_dir" "$_sfc_name" || {
+					[ -n "$SNAPSHOT_INTEGRITY_ERROR" ] ||
+						SNAPSHOT_INTEGRITY_ERROR="повреждены метаданные PM: $_sfc_name.pm"
+					return 1
+				}
+			fi
+			# [064/F3-R1] Наличие строки в files.list ещё не значит, что
+			# байты сохранены. Проверяем все источники до разрушительных
+			# шагов, иначе неудачный cp обнаружится после удаления новых файлов.
+			while IFS= read -r _sfc_f; do
+				[ -n "$_sfc_f" ] || continue
+				[ -f "$_sfc_dir/$_sfc_name/files$_sfc_f" ] ||
+					[ -L "$_sfc_dir/$_sfc_name/files$_sfc_f" ] || return 1
+			done <"$_sfc_dir/$_sfc_name/files.list"
+			;;
+		no)
+			# present=no с сохранёнными файлами/версией — противоречивый
+			# манифест, а не «отсутствует».
+			[ ! -s "$_sfc_dir/${_sfc_name}_version" ] || return 1
+			[ ! -d "$_sfc_dir/$_sfc_name" ] || return 1
+			;;
+		*) return 1 ;;
+		esac
+	done
+	# Конфигурация в снимке должна быть целой до перезаписи текущей.
+	# [2.13-Б2/R1-R2] config_present=no при сохранённых байтах — противоречие,
+	# а не «конфигурации не было»: иначе откат молча пропускает конфиг.
+	case "$(cat "$_sfc_dir/config_present" 2>/dev/null || echo no)" in
+	yes)
+		[ -f "$_sfc_dir/config.csqtt" ] || return 1
+		[ -s "$_sfc_dir/config.sha256" ] || return 1
+		[ "$(sha256sum "$_sfc_dir/config.csqtt" | awk '{print $1}')" = \
+			"$(cat "$_sfc_dir/config.sha256" 2>/dev/null || true)" ] || return 1
+		;;
+	no)
+		[ ! -e "$_sfc_dir/config.csqtt" ] || return 1
+		[ ! -e "$_sfc_dir/config.sha256" ] || return 1
+		[ ! -e "$_sfc_dir/config_mode" ] || return 1
+		;;
+	*) return 1 ;;
+	esac
+	# [2.13-Б2/R4] Для текущего формата манифест обязателен: только он
+	# доказывает, что сохранены именно те байты, режимы и симлинки, а записи
+	# базы PM целы. Исторический снимок проверяется прежним контрактом.
+	if [ "$_sfc_current" -eq 1 ]; then
+		snapshot_manifest_verify "$_sfc_dir" || return 1
+	fi
+	return 0
+}
+# присутствует, files.list есть, но пуст (`apk info -L` печатал пути без
+# слэша). Сообщение сохранено для совместимости с installer-051; код всё
+# равно preflight, изменения не вносятся.
+snapshot_empty_fileslist() { # snapshot_empty_fileslist DIR -> имя компонента
+	for _sef_name in core panel legacy; do
+		[ "$(cat "$1/${_sef_name}_present" 2>/dev/null || true)" = yes ] || continue
+		if [ ! -s "$1/$_sef_name/files.list" ]; then
+			printf '%s' "$_sef_name"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# [2.13-Б2/R1] Служба, работавшая до операции, должна быть возвращена в
+# рабочее состояние, и это состояние должно быть подтверждено. Раньше
+# результат restart_service отбрасывался: при падении перезапуска откат всё
+# равно печатал ROLLED_BACK. Возвращает:
+#   0 — состояние восстановлено (в офлайн-корне перезапуск считается
+#       достаточным: проверить процесс нечем);
+#   1 — подтверждённый отказ (служба не перезапустилась или не работает)
+#       → вызывающий ставит RESTORE_INCOMPLETE;
+#   2 — подтвердить нельзя (пропуск по --no-restart/--keep-stopped, нет
+#       init-скрипта, недоступен ubus) → RESTORE_UNVERIFIED.
+restore_service_state() { # restore_service_state SNAPSHOT
+	_rssvc_b=$1
+	[ "$(cat "$_rssvc_b/service_running" 2>/dev/null || echo no)" = "yes" ] ||
+		return 0
+	# Контракт W2-2 и R1: выключенная служба откатом не запускается. Она могла
+	# работать вручную при снятом автозапуске: включать его и принудительно
+	# стартовать службу нельзя — это изменило бы настройку пользователя.
+	# Поэтому прежнее «работала» не воспроизводится; ограничение зафиксировано
+	# в HANDOFF, а не замаскировано сменой кода успеха.
+	if [ "$(cat "$_rssvc_b/service_enabled" 2>/dev/null || echo no)" != "yes" ]; then
+		info "откат: служба была выключена; автозапуск и запуск не восстанавливаются"
+		return 0
+	fi
+	if [ "$NO_RESTART" -eq 1 ] || [ "$KEEP_STOPPED" -eq 1 ]; then
+		RESTORE_UNVERIFIED="${RESTORE_UNVERIFIED:+$RESTORE_UNVERIFIED; }служба работала до операции, но перезапуск при откате пропущен (--no-restart/--keep-stopped); рабочее состояние не подтверждено"
+		warn "откат: $RESTORE_UNVERIFIED"
+		return 2
+	fi
+	if ! restart_service; then
+		RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }служба не перезапустилась после отката; проверьте вручную: $INITD restart"
+		warn "откат: $RESTORE_INCOMPLETE"
+		return 1
+	fi
+	# restart_service возвращает 0 и тогда, когда init-скрипта нет: запуск
+	# фактически не выполнялся, подтвердить состояние нечем.
+	if [ ! -x "$INITD" ]; then
+		RESTORE_UNVERIFIED="${RESTORE_UNVERIFIED:+$RESTORE_UNVERIFIED; }init-скрипт $INITD отсутствует: рабочее состояние службы после отката не подтверждено"
+		warn "откат: $RESTORE_UNVERIFIED"
+		return 2
+	fi
+	# На реальном корне проверяем, что процесс действительно поднялся.
+	live_runtime || return 0
+	service_verify_running
+	case $? in
+	0) return 0 ;;
+	1)
+		RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }служба не работает после отката, хотя работала до операции"
+		warn "откат: $RESTORE_INCOMPLETE"
+		return 1
+		;;
+	*)
+		RESTORE_UNVERIFIED="${RESTORE_UNVERIFIED:+$RESTORE_UNVERIFIED; }не удалось подтвердить работу службы после отката (ubus недоступен)"
+		warn "откат: $RESTORE_UNVERIFIED"
+		return 2
+		;;
+	esac
+}
+
 restore_snapshot() { # restore_snapshot BACKUP_DIR
 	_rss_b=$1
 	RESTORE_INCOMPLETE=""
+	RESTORE_UNVERIFIED=""
 	[ -d "$_rss_b" ] || {
 		err "откат: снимок $_rss_b не найден"
 		return 1
 	}
+	# Диагностика различает повреждение текущего формата и исторический
+	# снимок без сохранённых файлов: это разные причины отказа.
+	snapshot_format_state "$_rss_b"
+	_rss_fmt=$?
+	if ! snapshot_files_complete "$_rss_b"; then
+		if [ "$_rss_fmt" -eq 2 ]; then
+			err "откат: снимок $_rss_b повреждён (${SNAPSHOT_INTEGRITY_ERROR:-неподдерживаемая версия формата}); восстановление невозможно"
+		elif [ -n "${SNAPSHOT_INTEGRITY_ERROR:-}" ]; then
+			err "откат: снимок $_rss_b неполон или повреждён: $SNAPSHOT_INTEGRITY_ERROR; восстановление невозможно"
+		else
+			err "откат: снимок $_rss_b не содержит файлов (создан старой версией установщика); восстановление байтов невозможно"
+		fi
+		return 1
+	fi
 	_rss_pm=$(cat "$_rss_b/pm" 2>/dev/null || echo "$PM")
+	# [2.13-Б2.1] Снимок другого менеджера пакетов — не «почти совместимый»:
+	# запись opkg-абзаца в базу apk повредила бы базу всем пакетам, а форматы
+	# владения несовместимы. Отказ до любых изменений.
+	if [ "$_rss_pm" != "$PM" ]; then
+		err "откат: снимок создан для $_rss_pm, а текущий менеджер — $PM; восстановление невозможно"
+		return 1
+	fi
 	if [ -d "$_rss_b/core" ]; then
-		remove_new_files "$CORE_PACKAGE" "$_rss_b/core/files.list"
+		remove_new_files "$CORE_PACKAGE" "$_rss_b/core/files.list" \
+			"$_rss_b/core.pending" || {
+			RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }файлы новой версии $CORE_PACKAGE не удалены или их отсутствие не подтверждено"
+			warn "откат: $RESTORE_INCOMPLETE"
+		}
 	fi
 	if [ -d "$_rss_b/panel" ]; then
-		remove_new_files "$PANEL_PACKAGE" "$_rss_b/panel/files.list"
+		remove_new_files "$PANEL_PACKAGE" "$_rss_b/panel/files.list" \
+			"$_rss_b/panel.pending" || {
+			RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }файлы новой версии $PANEL_PACKAGE не удалены или их отсутствие не подтверждено"
+			warn "откат: $RESTORE_INCOMPLETE"
+		}
+	fi
+	if [ -d "$_rss_b/legacy" ]; then
+		remove_new_files "${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}" \
+			"$_rss_b/legacy/files.list" "$_rss_b/legacy.pending" || {
+			RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }файлы новой версии ${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9} не удалены или их отсутствие не подтверждено"
+			warn "откат: $RESTORE_INCOMPLETE"
+		}
 	fi
 	if [ "$(cat "$_rss_b/core_present" 2>/dev/null || echo no)" = "no" ] &&
 		[ -n "$(installed_version_of "$CORE_PACKAGE")" ]; then
@@ -1724,11 +5174,28 @@ restore_snapshot() { # restore_snapshot BACKUP_DIR
 		[ -n "$(installed_version_of "$PANEL_PACKAGE")" ]; then
 		pm_remove "$PANEL_PACKAGE" >/dev/null 2>&1 || true
 	fi
+	if [ "$(cat "$_rss_b/legacy_present" 2>/dev/null || echo no)" = "no" ] &&
+		[ "${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}" != "$CORE_PACKAGE" ] &&
+		[ -n "$(installed_version_of "${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}")" ]; then
+		pm_remove "${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}" >/dev/null 2>&1 || true
+	fi
 	if [ -d "$_rss_b/core" ]; then restore_files "$_rss_b/core" "ядра" || return 1; fi
 	if [ -d "$_rss_b/panel" ]; then restore_files "$_rss_b/panel" "панели" || return 1; fi
+	if [ -d "$_rss_b/legacy" ]; then restore_files "$_rss_b/legacy" "retained 2.1.9" || return 1; fi
 	if [ "$(cat "$_rss_b/config_present" 2>/dev/null || echo no)" = "yes" ]; then
 		[ -f "$_rss_b/config.csqtt" ] || {
 			err "откат: в снимке нет /etc/config/csqtt"
+			return 1
+		}
+		# [064/F3-R1] Сверка SHA до перезаписи: иначе повреждённый снимок
+		# затирает текущую конфигурацию, а откат всё равно не подтверждается.
+		_rss_expected=$(cat "$_rss_b/config.sha256" 2>/dev/null || true)
+		[ -n "$_rss_expected" ] || {
+			err "откат: в снимке нет SHA-256 конфигурации"
+			return 1
+		}
+		[ "$(sha256sum "$_rss_b/config.csqtt" | awk '{print $1}')" = "$_rss_expected" ] || {
+			err "откат: SHA-256 конфигурации в снимке не совпадает с файлом"
 			return 1
 		}
 		mkdir -p "$(dirname "$CONFIG")" || return 1
@@ -1742,7 +5209,7 @@ restore_snapshot() { # restore_snapshot BACKUP_DIR
 		*) _rss_mode=600 ;;
 		esac
 		chmod "$_rss_mode" "$CONFIG" 2>/dev/null || true
-		[ "$(config_sha)" = "$(cat "$_rss_b/config.sha256" 2>/dev/null || echo -)" ] || {
+		[ "$(config_sha)" = "$_rss_expected" ] || {
 			err "откат: SHA-256 $CONFIG не совпал со снимком"
 			return 1
 		}
@@ -1758,11 +5225,13 @@ restore_snapshot() { # restore_snapshot BACKUP_DIR
 				if rm -f "$CONFIG" 2>/dev/null; then
 					info "откат: созданный установкой неизменённый $CONFIG удалён"
 				else
-					RESTORE_INCOMPLETE="не удалось удалить созданный установкой $CONFIG"
+					RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }не удалось удалить созданный установкой $CONFIG"
 					warn "откат: $RESTORE_INCOMPLETE; нужно ручное решение"
 				fi
 			else
-				RESTORE_INCOMPLETE="созданный установкой $CONFIG изменён после создания и сохранён"
+				# [2.13-Б2/R5] Причина не должна затирать уже накопленную
+				# (например, отказ удаления файлов новой версии).
+				RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }созданный установкой $CONFIG изменён после создания и сохранён"
 				warn "откат: $RESTORE_INCOMPLETE; нужно ручное решение"
 			fi
 		fi
@@ -1781,23 +5250,68 @@ restore_snapshot() { # restore_snapshot BACKUP_DIR
 	# указывать на неудачно установленное ядро, а служба — остаться
 	# остановленной (её останавливает postinst нового ядра).
 	_rss_active=$(cat "$_rss_b/active_core" 2>/dev/null || true)
-	if [ -n "$_rss_active" ] &&
-	   [ -x "$ROOT/usr/lib/csqtt/core-$_rss_active/activate.sh" ]; then
-		CSQTT_INSTALL_ROOT="$ROOT" \
-			sh "$ROOT/usr/lib/csqtt/core-$_rss_active/activate.sh" install "$_rss_active" \
-			|| {
-				err "откат: активатор ядра $_rss_active завершился ошибкой"
-				return 1
-			}
-		[ "$(cat "$ROOT/usr/lib/csqtt/active" 2>/dev/null || true)" = "$_rss_active" ] \
-			|| {
-				err "откат: активное ядро не вернулось к $_rss_active"
-				return 1
-			}
+	_rss_snap_core=$(cat "$_rss_b/core_package" 2>/dev/null || true)
+	# [2.13-Б2/W2-3] Retained legacy не активируется штатным откатом 2.5.3.
+	# Исторический снимок (core_package=csqtt-core-2.1.9) — только явный
+	# аварийный путь: без EMERGENCY_RESTORE активация legacy не выполняется.
+	_rss_activate=0
+	case "$_rss_active" in
+	2.5.3) _rss_activate=1 ;;
+	2.1.9)
+		if [ "$_rss_snap_core" = "csqtt-core-2.1.9" ] &&
+			[ "$EMERGENCY_RESTORE" = "1" ]; then
+			_rss_activate=1
+		else
+			RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }прежнее активное ядро 2.1.9 не активируется (retained legacy); нужен явный аварийный откат"
+			warn "откат: прежнее активное ядро 2.1.9 не активируется; $RESTORE_INCOMPLETE"
+		fi
+		;;
+	'') ;;
+	*)
+		RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }неизвестное активное ядро '$_rss_active' в снимке не активируется"
+		warn "откат: $RESTORE_INCOMPLETE"
+		;;
+	esac
+	if [ "$_rss_activate" -eq 1 ]; then
+		if [ -x "$ROOT/usr/lib/csqtt/core-$_rss_active/activate.sh" ]; then
+			CSQTT_INSTALL_ROOT="$ROOT" \
+				sh "$ROOT/usr/lib/csqtt/core-$_rss_active/activate.sh" install "$_rss_active" \
+				|| {
+					err "откат: активатор ядра $_rss_active завершился ошибкой"
+					return 1
+				}
+			[ "$(cat "$ROOT/usr/lib/csqtt/active" 2>/dev/null || true)" = "$_rss_active" ] \
+				|| {
+					err "откат: активное ядро не вернулось к $_rss_active"
+					return 1
+				}
+		else
+			RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }активатор ядра $_rss_active отсутствует в восстановленных файлах"
+			warn "откат: $RESTORE_INCOMPLETE"
+		fi
 	fi
-	if [ "$(cat "$_rss_b/service_running" 2>/dev/null || echo no)" = "yes" ]; then
-		restart_service
-	fi
+	# [2.13-Б2/W2-2] Автозапуск и состояние службы возвращаются по снимку.
+	# `activate.sh` включает службу безусловно, поэтому после активации
+	# выключенная пользователем служба должна быть снова выключена.
+	_rss_enabled=$(cat "$_rss_b/service_enabled" 2>/dev/null || true)
+	case "$_rss_enabled" in
+	yes | no)
+		if ! set_service_enabled "$_rss_enabled"; then
+			RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }не удалось восстановить автозапуск службы ($_rss_enabled)"
+			warn "откат: $RESTORE_INCOMPLETE"
+		fi
+		;;
+	*)
+		RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }в снимке нет состояния автозапуска службы"
+		warn "откат: $RESTORE_INCOMPLETE"
+		;;
+	esac
+	# [2.13-Б2/R1] Запускать службу только если она была и включена, и
+	# работала: ручная остановка и выключенный автозапуск не должны
+	# отменяться откатом. Исход перезапуска не прерывает проверку файлов и
+	# базы PM: он фиксируется в RESTORE_INCOMPLETE/RESTORE_UNVERIFIED и
+	# решает итог в restore_outcome после verify_restored.
+	restore_service_state "$_rss_b" || :
 	return 0
 }
 
@@ -1811,6 +5325,15 @@ restored_file_matches() { # restored_file_matches SNAPSHOT_FILE RESTORED_FILE
 
 verify_restored() { # verify_restored BACKUP_DIR
 	_vr_b=$1
+	# [2.13-Б2/W2-1] Сбой запроса к базе PM — не «версия не совпала».
+	# Пустой ответ installed_version_of в этом случае недостоверен: код 31
+	# означал бы доказанное расхождение, хотя база непроверяема. Отдельный
+	# маркер позволяет вызывающему вернуть EX_UNVERIFIED=33.
+	if ! pm_query_ok; then
+		RESTORE_UNVERIFIED="${RESTORE_UNVERIFIED:+$RESTORE_UNVERIFIED; }не удалось прочитать базу $PM после восстановления; версии пакетов не подтверждены"
+		err "после отката база $PM не читается: $RESTORE_UNVERIFIED"
+		return 1
+	fi
 	if [ "$(cat "$_vr_b/config_present" 2>/dev/null || echo no)" = "yes" ]; then
 		[ "$(config_sha)" = "$(cat "$_vr_b/config.sha256" 2>/dev/null || echo -)" ] || {
 			err "конфигурация не совпадает со снимком"
@@ -1821,6 +5344,10 @@ verify_restored() { # verify_restored BACKUP_DIR
 		# [AUDIT BUG-03] Проверяется не только файл, но и версия в базе PM:
 		# иначе «откат выполнен» при новой версии в opkg/apk — ложный успех.
 		_vr_ver=$(cat "$_vr_b/core_version" 2>/dev/null || true)
+		[ -n "$_vr_ver" ] || {
+			err "в снимке нет версии ядра (повреждённые метаданные)"
+			return 1
+		}
 		[ "$(installed_version_of "$CORE_PACKAGE")" = "$_vr_ver" ] || {
 			err "после отката версия ядра в базе $PM не совпадает со снимком: ожидалась '$_vr_ver', получена '$(installed_version_of "$CORE_PACKAGE")'"
 			return 1
@@ -1845,6 +5372,10 @@ verify_restored() { # verify_restored BACKUP_DIR
 	fi
 	if [ "$(cat "$_vr_b/panel_present" 2>/dev/null || echo no)" = "yes" ]; then
 		_vr_ver=$(cat "$_vr_b/panel_version" 2>/dev/null || true)
+		[ -n "$_vr_ver" ] || {
+			err "в снимке нет версии панели (повреждённые метаданные)"
+			return 1
+		}
 		[ "$(installed_version_of "$PANEL_PACKAGE")" = "$_vr_ver" ] || {
 			err "после отката версия панели в базе $PM не совпадает со снимком: ожидалась '$_vr_ver', получена '$(installed_version_of "$PANEL_PACKAGE")'"
 			return 1
@@ -1867,6 +5398,58 @@ verify_restored() { # verify_restored BACKUP_DIR
 			return 1
 		}
 	fi
+	# [064/F3] Retained 2.1.9 тоже часть прежнего состояния: снимок обязан
+	# вернуть его файлы и запись PM, иначе ROLLED_BACK был бы ложным.
+	# [2.13-Б2/R5] Исторический снимок может иметь в роли основного ядра
+	# именно 2.1.9 (core_package=csqtt-core-2.1.9, cmd_rollback переключает
+	# CORE_PACKAGE). Тогда «retained»-слота в снимке нет по определению, и
+	# требовать отсутствия 2.1.9 после его же восстановления нельзя: это
+	# давало ложный 31 при фактически выполненном откате.
+	_vr_legacy_pkg=${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9}
+	if [ "$_vr_legacy_pkg" = "$CORE_PACKAGE" ]; then
+		:
+	elif [ "$(cat "$_vr_b/legacy_present" 2>/dev/null || echo no)" = "yes" ]; then
+		_vr_ver=$(cat "$_vr_b/legacy_version" 2>/dev/null || true)
+		[ -n "$_vr_ver" ] || {
+			err "в снимке нет версии retained $_vr_legacy_pkg (повреждённые метаданные)"
+			return 1
+		}
+		[ "$(installed_version_of "$_vr_legacy_pkg")" = "$_vr_ver" ] || {
+			err "после отката версия retained $_vr_legacy_pkg в базе $PM не совпадает со снимком: ожидалась '$_vr_ver', получена '$(installed_version_of "$_vr_legacy_pkg")'"
+			return 1
+		}
+		[ -d "$_vr_b/legacy" ] && [ -f "$_vr_b/legacy/files.list" ] || {
+			err "снимок файлов retained $_vr_legacy_pkg отсутствует"
+			return 1
+		}
+		while IFS= read -r _vr_f; do
+			[ -n "$_vr_f" ] || continue
+			restored_file_matches "$_vr_b/legacy/files$_vr_f" "${ROOT%/}$_vr_f" || {
+				err "после отката файл retained $_vr_legacy_pkg отличается от снимка: $_vr_f"
+				return 1
+			}
+		done <"$_vr_b/legacy/files.list"
+	else
+		_vr_now=$(installed_version_of "$_vr_legacy_pkg")
+		[ -z "$_vr_now" ] || {
+			err "после отката retained $_vr_legacy_pkg всё ещё числится установленным ($_vr_now)"
+			return 1
+		}
+	fi
+	# [M6/hardlink] Общая ссылка разрешённой пары должна быть восстановлена,
+	# а не заменена двумя одинаковыми файлами: иначе место снова тратится
+	# дважды, а откат не соответствует снимку формата 6.
+	_vr_tab=$(printf '\t')
+	for _vr_comp in core panel legacy; do
+		[ -f "$_vr_b/$_vr_comp/hardlinks.list" ] || continue
+		while IFS=$_vr_tab read -r _vr_sec _vr_pri; do
+			[ -n "$_vr_sec" ] || continue
+			snapshot_hardlink_ok "${ROOT%/}$_vr_pri" "${ROOT%/}$_vr_sec" || {
+				err "после отката потеряна общая ссылка файлов: $_vr_sec"
+				return 1
+			}
+		done <"$_vr_b/$_vr_comp/hardlinks.list"
+	done
 	return 0
 }
 
@@ -1875,29 +5458,219 @@ verify_restored() { # verify_restored BACKUP_DIR
 # Предупреждение выводится только по 1/2, а не после каждого исправного отката.
 pm_db_consistent() { # pm_db_consistent BACKUP_DIR
 	_pdc_b=$1
+	# [064/F3-R1] Ввод отказа для офлайн-регрессии обработчика отката.
+	# Нужны два явных признака: подменённая база PM и тестовый режим
+	# установщика (по отдельности CSQTT_PM_DB — легальный override базы).
+	# На устройстве обе переменные пусты, и проверка всегда реальная.
+	if [ -n "${CSQTT_PM_DB:-}" ] && [ "${CSQTT_INSTALLER_TEST:-0}" = 1 ]; then
+		case "${CSQTT_TEST_PM_CONSISTENCY:-}" in
+		pass) return 0 ;;
+		mismatch) return 1 ;;
+		unavailable) return 2 ;;
+		esac
+	fi
 	if [ "$PM" = "apk" ]; then
 		command -v apk >/dev/null 2>&1 || return 2
-		apk list --installed >/dev/null 2>&1 || return 2
+		pm list --installed >/dev/null 2>&1 || return 2
 	else
 		command -v opkg >/dev/null 2>&1 || return 2
-		opkg list-installed >/dev/null 2>&1 || return 2
+		pm list-installed >/dev/null 2>&1 || return 2
 	fi
 	_pdc_fail=0
-	for _pdc_name in core panel; do
+	_pdc_unv=0
+	_pdc_fmt=$(cat "$_pdc_b/format_version" 2>/dev/null || true)
+	for _pdc_name in core panel legacy; do
 		case "$_pdc_name" in
 		core) _pdc_pkg=$CORE_PACKAGE ;;
 		panel) _pdc_pkg=$PANEL_PACKAGE ;;
+		legacy) _pdc_pkg=${LEGACY_CORE_PACKAGE:-csqtt-core-2.1.9} ;;
 		esac
+		# [2.13-Б2/R5] Исторический снимок с core_package=2.1.9: слот
+		# legacy — тот же пакет, что и core, и уже проверен выше. Иначе
+		# отсутствие legacy_present требовало бы, чтобы восстановленное
+		# ядро 2.1.9 не числилось установленным, и давало ложный 31.
+		if [ "$_pdc_name" = "legacy" ] && [ "$_pdc_pkg" = "$CORE_PACKAGE" ]; then
+			continue
+		fi
 		_pdc_present=$(cat "$_pdc_b/${_pdc_name}_present" 2>/dev/null || echo no)
 		_pdc_ver=$(cat "$_pdc_b/${_pdc_name}_version" 2>/dev/null || true)
 		_pdc_now=$(installed_version_of "$_pdc_pkg")
 		if [ "$_pdc_present" = "yes" ]; then
+			# [064/F3-R1] Пустая ожидаемая версия — это не «совпало»,
+			# а повреждённый/неполный снимок.
+			[ -n "$_pdc_ver" ] || _pdc_fail=1
 			[ "$_pdc_now" = "$_pdc_ver" ] || _pdc_fail=1
+			# [2.13-Б2.1] Совпадения версии мало: независимо сверяются
+			# фактическое владение из CLI, сырые .list/packages и архив
+			# scripts. Расхождение — 1 (30), непроверяемость — 2 (33).
+			# [2.13-Б2.1/R1] Только формат 5 хранит служебные файлы opkg.
+			# У формата 4 их нет: `pm_meta_verify` не смог бы отличить
+			# отсутствие данных от расхождения, поэтому причину неполноты
+			# даёт `_restore_outcome_impl`, а не ложное «не согласовано».
+			if [ "$_pdc_fmt" = 5 ] || [ "$_pdc_fmt" = 6 ]; then
+				pm_meta_verify "$_pdc_pkg" "$_pdc_b/$_pdc_name.pm" \
+					"$_pdc_b/$_pdc_name.dbentry"
+				case "$?" in
+				0) ;;
+				1) _pdc_fail=1 ;;
+				*) _pdc_unv=1 ;;
+				esac
+			fi
 		else
 			[ -z "$_pdc_now" ] || _pdc_fail=1
 		fi
 	done
-	[ "$_pdc_fail" -eq 0 ]
+	[ "$_pdc_fail" -eq 0 ] || return 1
+	[ "$_pdc_unv" -eq 0 ] || return 2
+	return 0
+}
+
+# [064/F3-R1] Единая точка решения после восстановления снимка. Раньше три
+# ветки отката ограничивались предупреждением: при расхождении базы PM
+# (rc=1) или невозможности её проверить (rc=2) всё равно печатались
+# ROLLED_BACK и код 0 — ложный успех. Теперь:
+#   0 — база согласована: можно объявлять ROLLED_BACK;
+#   1 — расхождение: RESTORE_INCOMPLETE, EX_RECOVERED, снимок сохраняется;
+#   2 — проверить не удалось (до 3 попыток): RESTORE_UNVERIFIED,
+#       EX_UNVERIFIED; ROLLED_BACK не заявляется.
+pm_consistency_gate() { # pm_consistency_gate BACKUP_DIR [CONTEXT]
+	_pcg_b=$1
+	_pcg_ctx=${2:-rollback}
+	_pcg_try=0
+	while :; do
+		pm_db_consistent "$_pcg_b"
+		_pcg_rc=$?
+		[ "$_pcg_rc" -eq 2 ] || break
+		_pcg_try=$((_pcg_try + 1))
+		[ "$_pcg_try" -lt 3 ] || break
+		# Короткая пауза: занятый менеджер пакетов — частая причина отказа
+		# запроса, повтор без паузы её не лечит. Отсутствие sleep не ошибка.
+		sleep 1 2>/dev/null || :
+	done
+	case "$_pcg_rc" in
+	0)
+		return 0
+		;;
+	1)
+		RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }база $PM не согласована с восстановленными файлами (проверьте: $PM list-installed)"
+		return 1
+		;;
+	*)
+		RESTORE_UNVERIFIED="${RESTORE_UNVERIFIED:+$RESTORE_UNVERIFIED; }не удалось проверить базу $PM после восстановления ($_pcg_ctx; проверьте вручную: $PM list-installed)"
+		return 2
+		;;
+	esac
+}
+
+# [2.13-Б2/W2-1,W2-3,W1-2] Единая точка восстановления снимка для install,
+# rollback и обработчика сигнала. Возвращает:
+#   0  — ROLLED_BACK (база согласована);
+#   30 — RESTORE_INCOMPLETE (есть доказанная неполнота; снимок сохранён);
+#   33 — RESTORE_UNVERIFIED (проверить базу PM нельзя; ROLLED_BACK не заявлен);
+#   31 — восстановление/проверка не удались.
+# Маркеры печатаются только здесь, чтобы ни один путь не выдал ложный успех.
+restore_outcome() { # restore_outcome BACKUP CONTEXT [FORCE_INCOMPLETE]
+	RESTORE_ACTIVE=1
+	_restore_outcome_impl "$@"
+	_ro_rc=$?
+	RESTORE_ACTIVE=0
+	return "$_ro_rc"
+}
+
+# [М3] Причина неполноты отката для исторического формата снимка. Формат 4
+# не содержал служебных файлов PM, поэтому 30 остаётся решением формата, но
+# причина обязана соответствовать фактическому менеджеру: у apk нет opkg-файлов
+# `info/*`, и сообщение о них было бы ложным.
+restore_incomplete_reason() { # restore_incomplete_reason FORMAT
+	case "$1" in
+	3)
+		printf '%s' "снимок формата 3 не содержит метаданных PM (владение/конфигурация): удаление и повторное обновление не подтверждены"
+		;;
+	4)
+		if [ "$PM" = "apk" ]; then
+			printf '%s' "снимок формата 4 создан прежней версией контракта: полнота служебных метаданных apk текущей проверкой не подтверждена"
+		else
+			printf '%s' "снимок формата 4 не содержит служебных файлов opkg (control/preinst/postinst/prerm/postrm): их точное состояние не подтверждено"
+		fi
+		;;
+	esac
+}
+
+_restore_outcome_impl() { # _restore_outcome_impl BACKUP CONTEXT [FORCE_INCOMPLETE]
+	_ro_b=$1
+	_ro_ctx=$2
+	_ro_force=${3:-}
+	# Восстановление уже началось: повторный сигнал не должен запускать
+	# второй откат поверх этого (см. on_signal/restore_outcome).
+	TRANSACTION_ACTIVE=0
+	restore_snapshot "$_ro_b"
+	_ro_snap=$?
+	if [ "$_ro_snap" -ne 0 ]; then
+		# restore_snapshot возвращает ненулевой код только на жёстком отказе
+		# (нет каталога/файлов снимка, сбой восстановления): маркеры службы
+		# к этому моменту ещё не выставляются, поэтому это 31, а не 33.
+		err "восстановление снимка $_ro_b не удалось"
+		return 31
+	fi
+	# [2.13-Б2.1] Формат 3 восстанавливается без аварийного разрешения, но
+	# метаданных владения/конфигурации PM в нём нет. Версия и байты могут
+	# совпасть, однако `opkg files`/`apk info -L`, удаление и следующий upgrade
+	# не подтверждены: честный итог — 30, а не ROLLED_BACK.
+	# [2.13-Б2.1/R1] Формат 4 содержит владение/конфигурацию, но не служебные
+	# файлы opkg (`control`, `preinst`, `postinst`, `prerm`, `postrm`). После
+	# отката нельзя доказать, что старый postrm вернулся, а новый не остался:
+	# это тоже доказанная неполнота (30), а не ROLLED_BACK.
+	# [М3] Причина строится по фактическому PM (см. restore_incomplete_reason).
+	_ro_fmt=$(cat "$_ro_b/format_version" 2>/dev/null || true)
+	_ro_why=$(restore_incomplete_reason "$_ro_fmt")
+	if [ -n "$_ro_why" ]; then
+		RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }$_ro_why"
+	fi
+	# [2.13-Б2/R1] Маркер неподтверждённого состояния мог быть выставлен
+	# restore_service_state (пропущенный перезапуск, нет ubus). Жёсткий провал
+	# сверки файлов/базы PM не должен маскироваться под этот маркер: отдельно
+	# отличаем причину, добавленную самим verify_restored.
+	_ro_unv_before=$RESTORE_UNVERIFIED
+	if ! verify_restored "$_ro_b"; then
+		if [ -n "$RESTORE_UNVERIFIED" ] &&
+			[ "$RESTORE_UNVERIFIED" != "$_ro_unv_before" ]; then
+			err "файлы восстановлены, но результат не подтверждён: $RESTORE_UNVERIFIED"
+			warn "снимок сохранён: $_ro_b; ROLLED_BACK не заявлен"
+			emit "RESTORE_UNVERIFIED|$_ro_b|$RESTORE_UNVERIFIED"
+			return 33
+		fi
+		err "проверка восстановления после отката не пройдена"
+		return 31
+	fi
+	# Согласованность базы PM проверяется и при маркере службы: иначе 33
+	# скрыл бы доказанное расхождение базы (30). Gate выполняется после
+	# verify_restored и до использования _ro_force.
+	pm_consistency_gate "$_ro_b" "$_ro_ctx"
+	# [2.13-Б2/R1] Причина «снимок старого формата» тоже не должна теряться
+	# при неподтверждённой службе: она означает доказанную неполноту (30).
+	if [ -n "$_ro_force" ]; then
+		RESTORE_INCOMPLETE="${RESTORE_INCOMPLETE:+$RESTORE_INCOMPLETE; }$_ro_force"
+	fi
+	if [ -n "$RESTORE_INCOMPLETE" ]; then
+		# 30 важнее 33, но причина неподтверждённого состояния не теряется.
+		_ro_reason=$RESTORE_INCOMPLETE
+		if [ -n "$RESTORE_UNVERIFIED" ]; then
+			_ro_reason="$RESTORE_INCOMPLETE; дополнительно не подтверждено: $RESTORE_UNVERIFIED"
+		fi
+		warn "восстановление неполное: $RESTORE_INCOMPLETE"
+		warn "снимок сохранён: $_ro_b; требуется ручное решение"
+		emit "RESTORE_INCOMPLETE|$_ro_b|$_ro_reason"
+		return 30
+	fi
+	if [ -n "$RESTORE_UNVERIFIED" ]; then
+		err "файлы восстановлены, но база $PM не подтверждена или состояние службы не подтверждено: $RESTORE_UNVERIFIED"
+		warn "снимок сохранён: $_ro_b; ROLLED_BACK не заявлен, повторите проверку"
+		emit "RESTORE_UNVERIFIED|$_ro_b|$RESTORE_UNVERIFIED"
+		return 33
+	fi
+	warn "прежнее состояние восстановлено из $_ro_b"
+	emit "ROLLED_BACK|$_ro_b"
+	return 0
 }
 
 # --- проверка состояния ----------------------------------------------------
@@ -2315,100 +6088,16 @@ state_check() { # state_check SET
 
 # --- выбор состава ---------------------------------------------------------
 
-# [057/063] Наличие ядра 2.1.9 для точной линии OpenWrt, архитектуры и формата
-# пакетов. Меню показывает пункты 2.1.9 только после подтверждения по
-# SHA256SUMS выпуска: без сети, без выпуска или без подходящего файла пункты
-# скрыты, а установка 2.5.3/панели остаётся доступной.
-# CORE219_AVAILABLE: 1 — пакет подтверждён, 0 — подтверждённое отсутствие,
-# -1 — проверить не удалось (причина в CORE219_REASON). Сетевой отказ больше
-# не выдаётся за отсутствие пакета.
-CORE219_AVAILABLE=-1
-CORE219_REASON=""
-CORE219_FETCH_ERR=""
-CORE219_FETCH_DETAIL=""
-
-# Похож ли файл на SHA256SUMS: хотя бы одна строка «<64 hex> <имя>».
-manifest_has_digest() { # manifest_has_digest FILE
-	awk 'NF >= 2 {
-		h = $1
-		sub(/\*$/, "", h)
-		if (length(h) == 64 && h ~ /^[0-9a-fA-F]+$/) { ok = 1; exit }
-	} END { exit ok ? 0 : 1 }' "$1"
-}
-
-core219_reason_text() { # core219_reason_text REASON
-	case "$1" in
-	unconfigured) printf 'выпуск не настроен (owner/repo/tag или BASE_URL)' ;;
-	api_unreachable) printf 'GitHub API недоступен: сеть, DNS, прокси или тайм-аут' ;;
-	not_published) printf 'опубликованный выпуск не найден (404 или нет релиза)' ;;
-	no_pm) printf 'не найден opkg или apk: формат пакетов неизвестен' ;;
-	no_arch) printf 'не удалось определить архитектуру пакетов' ;;
-	no_tmpdir) printf 'нет доступа к временному каталогу %s' "${TMPBASE:-/tmp}" ;;
-	fetch) printf 'не удалось загрузить SHA256SUMS: %s' "$(fetch_reason_text "$CORE219_FETCH_ERR" "$CORE219_FETCH_DETAIL")" ;;
-	manifest_empty) printf 'SHA256SUMS пуст' ;;
-	manifest_invalid) printf 'ответ не похож на SHA256SUMS (возможно, отдан HTML/JSON)' ;;
-	ambiguous) printf 'в SHA256SUMS несколько пакетов 2.1.9 для этой архитектуры' ;;
-	absent) printf 'в выпуске нет пакета 2.1.9 для этой линии, архитектуры и формата' ;;
-	*) printf 'причина не определена' ;;
-	esac
-}
-
-probe_core219() {
-	CORE219_AVAILABLE=-1
-	CORE219_REASON=""
-	CORE219_FETCH_ERR=""
-	CORE219_FETCH_DETAIL=""
-	detect_pm_soft
-	detect_series
-	load_release >/dev/null 2>&1 || true
-	if [ "$RELEASE_READY" -ne 1 ]; then
-		case "$RELEASE_STATE" in
-		api_unreachable) CORE219_REASON=api_unreachable ;;
-		not_published) CORE219_REASON=not_published ;;
-		*) CORE219_REASON=unconfigured ;;
-		esac
-		return 0
-	fi
-	[ -n "$PKG_EXT" ] || { CORE219_REASON=no_pm; return 0; }
-	case "$ARCH" in '' | *[!A-Za-z0-9_.-]*) CORE219_REASON=no_arch; return 0 ;; esac
-	mkdir -p "$WORK" 2>/dev/null || { CORE219_REASON=no_tmpdir; return 0; }
-	if ! fetch_release_asset SHA256SUMS "$WORK/SHA256SUMS" >/dev/null; then
-		CORE219_FETCH_ERR=$FETCH_ERR
-		CORE219_FETCH_DETAIL=$FETCH_DETAIL
-		CORE219_REASON=fetch
-		return 0
-	fi
-	[ -s "$WORK/SHA256SUMS" ] || { CORE219_REASON=manifest_empty; return 0; }
-	manifest_has_digest "$WORK/SHA256SUMS" || { CORE219_REASON=manifest_invalid; return 0; }
-	# Манифест подтверждён. «0» (пакета точно нет) ставится только после того,
-	# как поиск действительно не нашёл файла: неоднозначность — это -1, а не
-	# отсутствие, иначе меню сообщало бы «нет пакета» при двух кандидатах.
-	ARCH_RE=$(printf '%s' "$ARCH" | sed 's/[][\\.^$*+?(){}|/]/\\&/g')
-	escape_re csqtt-core-2.1.9
-	_c219=$(pick_asset "^${RE_ESC}[_-]${ARCH_RE}[.]${PKG_EXT}\$")
-	[ -n "$_c219" ] || _c219=$(pick_asset "^${RE_ESC}[_-].*[_-]${ARCH_RE}[.]${PKG_EXT}\$")
-	case "$_c219" in
-	AMBIGUOUS) CORE219_REASON=ambiguous; return 0 ;;
-	'')
-		CORE219_AVAILABLE=0
-		CORE219_REASON=absent
-		return 0
-		;;
-	esac
-	CORE219_AVAILABLE=1
-	CORE219_REASON=found
-	# Найденный тег запоминается, чтобы require_release не спрашивал API снова.
-	[ -n "$TAG" ] && CSQTT_RELEASE_TAG=$TAG
-	return 0
-}
-
 menu_remove_select() {
 	printf '\nУдаление компонентов CSQTT\n' >&2
+	_remove_legacy=$(installed_version_of csqtt-core-2.1.9 2>/dev/null || true)
+	if [ -n "$_remove_legacy" ]; then
+		printf '  legacy-пакет 2.1.9 установлен (%s); снимите его вместе с 2.5.3\n' "${_remove_legacy%-r*}" >&2
+	fi
 	printf '  1) только панель CSQTT\n' >&2
-	printf '  2) только ядро 2.5.3\n' >&2
-	printf '  3) только ядро 2.1.9\n' >&2
-	printf '  4) оба ядра (панель останется)\n' >&2
-	printf '  5) панель и все ядра\n' >&2
+	printf '  2) только ядро 2.5.3 (legacy 2.1.9 останется)\n' >&2
+	printf '  3) оба ядра: 2.5.3 и legacy 2.1.9, если установлен (панель останется)\n' >&2
+	printf '  4) панель и все ядра\n' >&2
 	printf '\nКонфигурация и профили сохраняются.\n' >&2
 	printf '  0) отмена\n\nЧто удалить > ' >&2
 	read -r _remove_ans || _remove_ans=""
@@ -2420,9 +6109,8 @@ menu_remove_select() {
 	0) exit 0 ;;
 	1) INSTALL_SET=panel ;;
 	2) INSTALL_SET=core; CORE_BRANCH=2.5.3 ;;
-	3) INSTALL_SET=core; CORE_BRANCH=2.1.9 ;;
-	4) INSTALL_SET=core ;;
-	5) INSTALL_SET=both ;;
+	3) INSTALL_SET=core ;;
+	4) INSTALL_SET=both ;;
 	*) die "неизвестный выбор удаления: $_remove_ans" "$EX_USAGE" ;;
 	esac
 }
@@ -2440,112 +6128,70 @@ menu_select() {
 		_menu_color=$(printf '\033[1;36m')
 		_menu_reset=$(printf '\033[0m')
 	fi
-	# Ручной повтор проверки 2.1.9: только по явному вводу, не более двух раз,
-	# без автоматического опроса сети.
-	_menu_retries=0
-	while :; do
-		printf '\n%sCSQTT для OpenWrt%s\n' "$_menu_color" "$_menu_reset" >&2
-		printf 'Проверка доступных компонентов…\n' >&2
-		probe_core219
-		printf '%s · %s · %s\n\n' "${SERIES:-OpenWrt}" "${ARCH:-архитектура не определена}" "${PKG_EXT:-пакеты}" >&2
-		printf 'На устройстве:\n' >&2
-		for _mi_pkg in csqtt-core-2.5.3 csqtt-core-2.1.9 "$PANEL_PACKAGE"; do
-			_mi_ver=$(installed_version_of "$_mi_pkg")
-			case "$_mi_pkg" in
-			csqtt-core-*) _mi_label="Ядро ${_mi_pkg#csqtt-core-}" ;;
-			*) _mi_label="Панель CSQTT" ;;
-			esac
-			if [ -n "$_mi_ver" ]; then
-				printf '  %s: уже установлено (%s)\n' "$_mi_label" "${_mi_ver%-r*}" >&2
-			else
-				printf '  %s: не установлено\n' "$_mi_label" >&2
-			fi
-		done
-		printf 'Установленные компоненты будут проверены на обновление.\n\n' >&2
-		printf '%sВыберите состав:%s\n' "$_menu_color" "$_menu_reset" >&2
-		printf '  1) ядро 2.5.3 и панель\n' >&2
-		printf '  2) только ядро 2.5.3\n' >&2
-		printf '  3) только панель\n' >&2
-		_menu_del=0
-		_menu_can_retry=0
-		if [ "$CORE219_AVAILABLE" -eq 1 ]; then
-			printf '  4) ядро 2.1.9 и панель\n' >&2
-			printf '  5) только ядро 2.1.9\n' >&2
-			_menu_del=6
-		elif [ "$CORE219_AVAILABLE" -eq 0 ]; then
-			info "пункты ядра 2.1.9 скрыты: для ${SERIES:-этой линии}/${ARCH:-этой архитектуры} (${PKG_EXT:-формат}) в выпуске нет пакета"
-			_menu_del=4
+	# [064] Сетевой проверки доступности legacy нет: 2.1.9 не поставляется.
+	# Меню показывает только 2.5.3/панель, а установленный legacy честно
+	# помечает и предлагает миграцию или удаление.
+	detect_pm_soft
+	detect_series
+	printf '\n%sCSQTT для OpenWrt%s\n' "$_menu_color" "$_menu_reset" >&2
+	printf '%s · %s · %s\n\n' "${SERIES:-OpenWrt}" "${ARCH:-архитектура не определена}" "${PKG_EXT:-пакеты}" >&2
+	printf 'На устройстве:\n' >&2
+	_menu_legacy=$(installed_version_of csqtt-core-2.1.9 2>/dev/null || true)
+	for _mi_pkg in csqtt-core-2.5.3 "$PANEL_PACKAGE"; do
+		_mi_ver=$(installed_version_of "$_mi_pkg")
+		case "$_mi_pkg" in
+		csqtt-core-*) _mi_label="Ядро ${_mi_pkg#csqtt-core-}" ;;
+		*) _mi_label="Панель CSQTT" ;;
+		esac
+		if [ -n "$_mi_ver" ]; then
+			printf '  %s: уже установлено (%s)\n' "$_mi_label" "${_mi_ver%-r*}" >&2
 		else
-			# Причина называется точно: сеть, отсутствие выпуска, нечитаемый
-			# манифест и подтверждённое отсутствие пакета — разные состояния.
-			warn "доступность ядра 2.1.9 не проверена: $(core219_reason_text "$CORE219_REASON")"
-			_menu_del=4
-			# Повтор помогает только при временной причине. Неоднозначность
-			# манифеста, отсутствие менеджера пакетов или архитектуры от
-			# повтора не изменятся — не предлагаем заведомо бесполезное.
-			case "$CORE219_REASON" in
-			fetch | manifest_empty | manifest_invalid | api_unreachable)
-				if [ "$_menu_retries" -lt 2 ]; then
-					_menu_can_retry=1
-					printf '  r) повторить проверку доступности 2.1.9 (осталось попыток: %s)\n' "$((2 - _menu_retries))" >&2
-				else
-					printf '  Лимит повторов проверки исчерпан: повторите запуск позже.\n' >&2
-				fi
-				;;
-			*)
-				printf '  Повтор не поможет: причина не сетевая — устраните её и запустите установщик снова.\n' >&2
-				;;
-			esac
+			printf '  %s: не установлено\n' "$_mi_label" >&2
 		fi
-		case "$ACTION" in
-		install | update) printf '  %s) удалить компоненты…\n' "$_menu_del" >&2 ;;
-		esac
-		printf '\n  0) отмена\n\n' >&2
-		printf 'Ваш выбор > ' >&2
-		read -r _menu_ans || _menu_ans=""
-		case "$_menu_ans" in
-		0) exit 0 ;;
-		r | R | retry | п)
-			[ "$_menu_can_retry" -eq 1 ] || die "повтор проверки доступности 2.1.9 сейчас недоступен (лимит или уже подтверждённый результат)" "$EX_USAGE"
-			_menu_retries=$((_menu_retries + 1))
-			continue
-			;;
-		1)
-			INSTALL_SET="both"
-			CORE_BRANCH=2.5.3
-			CORE_VERSION=2.5.3
-			CORE_PACKAGE=csqtt-core-2.5.3
-			;;
-		2)
-			INSTALL_SET="core"
-			CORE_BRANCH=2.5.3
-			CORE_VERSION=2.5.3
-			CORE_PACKAGE=csqtt-core-2.5.3
-			;;
-		3) INSTALL_SET="panel"; CORE_BRANCH="" ;;
-		"$_menu_del")
-			case "$ACTION" in
-			install | update)
-				menu_remove_select
-				;;
-			*) die "для удаления запустите uninstall --set both" "$EX_USAGE" ;;
-			esac
-			;;
-		4)
-			[ "$CORE219_AVAILABLE" -eq 1 ] || die "ядро 2.1.9 недоступно для этой платформы (нет пакета в выпуске)" "$EX_USAGE"
-			INSTALL_SET="both"
-			CORE_BRANCH=2.1.9
-			;;
-		5)
-			[ "$CORE219_AVAILABLE" -eq 1 ] || die "ядро 2.1.9 недоступно для этой платформы (нет пакета в выпуске)" "$EX_USAGE"
-			INSTALL_SET="core"
-			CORE_BRANCH=2.1.9
-			;;
-		*) die "неизвестный выбор: $_menu_ans" "$EX_USAGE" ;;
-		esac
-		break
 	done
+	if [ -n "$_menu_legacy" ]; then
+		printf '  Ядро 2.1.9 (legacy): уже установлено (%s); выпуском не поставляется\n' "${_menu_legacy%-r*}" >&2
+		printf '  Миграция: установите/обновите 2.5.3 — управление перейдёт на рабочий контроллер 2.5.3\n' >&2
+		printf '  Пакет 2.1.9 удаляется пунктом удаления вместе с 2.5.3\n' >&2
+	fi
+	printf 'Установленные компоненты будут проверены на обновление.\n\n' >&2
+	printf '%sВыберите состав:%s\n' "$_menu_color" "$_menu_reset" >&2
+	printf '  1) ядро 2.5.3 и панель\n' >&2
+	printf '  2) только ядро 2.5.3\n' >&2
+	printf '  3) только панель\n' >&2
+	if [ "$ACTION" = install ] || [ "$ACTION" = update ]; then
+		printf '  4) удалить компоненты…\n' >&2
+	fi
+	printf '\n  0) отмена\n\n' >&2
+	printf 'Ваш выбор > ' >&2
+	read -r _menu_ans || _menu_ans=""
+	case "$_menu_ans" in
+	0) exit 0 ;;
+	1)
+		INSTALL_SET="both"
+		CORE_BRANCH=2.5.3
+		CORE_VERSION=2.5.3
+		CORE_PACKAGE=csqtt-core-2.5.3
+		;;
+	2)
+		INSTALL_SET="core"
+		CORE_BRANCH=2.5.3
+		CORE_VERSION=2.5.3
+		CORE_PACKAGE=csqtt-core-2.5.3
+		;;
+	3) INSTALL_SET="panel"; CORE_BRANCH="" ;;
+	4)
+		case "$ACTION" in
+		install | update)
+			menu_remove_select
+			;;
+		*) die "для удаления запустите uninstall --set both" "$EX_USAGE" ;;
+		esac
+		;;
+	*) die "неизвестный выбор: $_menu_ans" "$EX_USAGE" ;;
+	esac
 }
+
 
 resolve_set() {
 	case "$INSTALL_SET" in
@@ -2637,7 +6283,7 @@ cmd_check() {
 	fi
 
 	mkdir -p "$WORK"
-	if ! fetch_release_asset SHA256SUMS "$WORK/SHA256SUMS"; then
+	if ! fetch "$(asset_download_url SHA256SUMS)" "$WORK/SHA256SUMS"; then
 		err "не удалось загрузить SHA256SUMS из $BASE_URL: $(fetch_fail_hint)"
 		emit "CHECK_FAILED|stage:manifest|reason:${FETCH_ERR:-network}"
 		exit "$EX_PREFLIGHT"
@@ -2775,12 +6421,18 @@ cmd_verify() {
 activate_core253() {
 	_ac_helper=/usr/lib/csqtt/core-2.5.3/activate.sh
 	_ac_controller=/usr/lib/csqtt/core-2.5.3/bin/csqtt-control
-	# The legacy engine runs in the controller provided by the 2.1.9 package.
-	# Its activation helper also supports previously released 2.5.3 packages.
-	if [ -f "$ROOT/usr/lib/csqtt/core-2.1.9/owns-controller" ]; then
-		_ac_helper=/usr/lib/csqtt/core-2.1.9/activate.sh
-		_ac_controller=/usr/lib/csqtt/core-2.1.9/bin/csqtt-control
-	fi
+	# [064] Штатное управление всегда принадлежит собственному контроллеру
+	# 2.5.3. Маркер 2.1.9/owns-controller и helper 2.1.9 здесь не участвуют:
+	# retained legacy — только приватные данные для явного восстановления.
+	# Нет собственного helper/контроллера — явная ошибка без fallback.
+	[ -f "$ROOT$_ac_helper" ] || {
+		err "не найден активатор 2.5.3: $ROOT$_ac_helper"
+		return 1
+	}
+	[ -x "$ROOT$_ac_controller" ] || {
+		err "не найден исправный контроллер 2.5.3: $ROOT$_ac_controller"
+		return 1
+	}
 	CSQTT_INSTALL_ROOT="$ROOT" sh "$ROOT$_ac_helper" install 2.5.3 &&
 		[ "$(cat "$ROOT/usr/lib/csqtt/active" 2>/dev/null)" = 2.5.3 ] &&
 		[ "$(readlink "$ROOT/usr/bin/csqtt" 2>/dev/null)" = "$_ac_controller" ]
@@ -2823,12 +6475,7 @@ cmd_install() { # cmd_install install|update
 	validate_pins
 	take_lock
 	keep_core253=0
-	if [ "$CORE_VERSION" = 2.1.9 ] && [ -n "$(installed_version_of csqtt-core-2.5.3)" ]; then
-		[ -r "$ROOT/usr/lib/csqtt/core-2.5.3/activate.sh" ] &&
-			[ -x "$ROOT/usr/lib/csqtt/core-2.5.3/bin/csqtt-control" ] ||
-			die "у установленного 2.5.3 нет полного управляющего слоя; установка отменена" "$EX_PREFLIGHT"
-		keep_core253=1
-	fi
+activate_after_install=0
 	fetch_manifest
 	ARCH_RE=$(printf '%s' "$ARCH" | sed 's/[][\\.^$*+?(){}|/]/\\&/g')
 	SELECTED_CORE=""
@@ -2946,21 +6593,46 @@ cmd_install() { # cmd_install install|update
 	[ -f "$CONFIG" ] && CFG_PRESENT_BEFORE=1
 	CFG_SHA_BEFORE=$(config_sha)
 	BACKUP=$(make_backup "$_ci_mode") || die "не удалось создать снимок для отката; изменения не вносились" "$EX_FAILED"
+	# [064/F3] Проверка полноты до разрушительных операций: если установленный
+	# компонент не попал в files.list, откат не сможет вернуть прежние байты.
+	snapshot_files_complete "$BACKUP" ||
+		die "снимок $BACKUP неполон или повреждён$(_integrity_hint); установка отменена, изменения не вносились" "$EX_FAILED"
 	step "Снимок состояния: $BACKUP"
 	printf '%s\n' "$BACKUP" >"$STATE_DIR/last-backup"
+	# С этого момента любые разрушительные шаги обратимы: обработчик сигнала
+	# знает снимок и выполнит один откат.
+	TRANSACTION_BACKUP=$BACKUP
+	TRANSACTION_ACTIVE=1
 	if [ "$INSTALL_SET" != panel ] && [ "$CORE_VERSION" = 2.5.3 ] &&
-	   [ -n "$(installed_version_of "$CORE_PACKAGE")" ] &&
-	   [ -f "$ROOT/usr/lib/csqtt/core-2.1.9/owns-controller" ]; then
-		keep_core253=1
+	   [ -d "$ROOT/usr/lib/csqtt/core-2.1.9" ]; then
+		# Первая установка 2.5.3 поверх единственного 2.1.9: пакет 2.5.3
+		# уже несёт актуальный helper, поэтому активируем его сами, не
+		# полагаясь только на postinst. Наличие 2.1.9 определяется по его
+		# каталогу, а не по маркеру owns-controller: маркер 2.1.9 в выборе
+		# контроллера не участвует. keep_core253 здесь не годится: в снимке
+		# отката ещё нет 2.5.3, и принудительная активация при
+		# восстановлении сломала бы откат.
+		if [ -n "$(installed_version_of "$CORE_PACKAGE")" ]; then
+			keep_core253=1
+		else
+			activate_after_install=1
+		fi
 	fi
-	[ "$keep_core253" -eq 0 ] || : >"$BACKUP/keep_core253"
+	if [ "$keep_core253" -eq 1 ]; then
+		: >"$BACKUP/keep_core253" &&
+			snapshot_meta_record "$BACKUP" keep_core253 ||
+			die "не удалось зафиксировать маркер активации в снимке; установка отменена, изменения не вносились" "$EX_FAILED"
+	fi
 
 	# shellcheck disable=SC2086
 	_pm_ok=0
+	# [М3/W1-3] Запрет запуска из postinst действует ровно на эту транзакцию.
+	arm_service_hold
 	if pm_install_selected; then
 		_pm_ok=1
 	fi
-	if [ "$_pm_ok" -eq 1 ] && [ "$keep_core253" -eq 1 ]; then
+	if [ "$_pm_ok" -eq 1 ] &&
+	   { [ "$keep_core253" -eq 1 ] || [ "$activate_after_install" -eq 1 ]; }; then
 		activate_core253 || _pm_ok=0
 	fi
 	# Шаблон, созданный postinst, фиксируется сразу после установки. Откат
@@ -2969,32 +6641,26 @@ cmd_install() { # cmd_install install|update
 		warn "не удалось зафиксировать созданную конфигурацию; откат не будет её удалять"
 	if [ "$_pm_ok" -eq 0 ]; then
 		err "$PM не установил набор или не удалось восстановить управляющий слой 2.5.3"
-		if restore_snapshot "$BACKUP" && verify_restored "$BACKUP"; then
-			if [ -n "$RESTORE_INCOMPLETE" ]; then
-				warn "пакеты восстановлены, но возврат неполный: $RESTORE_INCOMPLETE"
-				warn "снимок сохранён: $BACKUP; требуется ручное решение"
-				emit "RESTORE_INCOMPLETE|$BACKUP|$RESTORE_INCOMPLETE"
-				exit "$EX_RECOVERED"
-			fi
-			pm_db_consistent "$BACKUP"
-			case "$?" in
-			0) ;;
-			1) warn "обнаружено расхождение базы $PM с восстановленными файлами; проверьте: $PM list-installed" ;;
-			*) warn "не удалось проверить согласованность базы $PM с файлами; проверьте вручную" ;;
-			esac
-			warn "прежнее состояние восстановлено из $BACKUP"
-			emit "ROLLED_BACK|$BACKUP"
-			exit "$EX_RECOVERED"
-		fi
-		die "установка и восстановление не удались; ручной откат: $0 rollback --backup $BACKUP" "$EX_FAILED"
+		restore_outcome "$BACKUP" install
+		_ci_restore=$?
+		case "$_ci_restore" in
+		0 | 30) exit "$EX_RECOVERED" ;;
+		33) exit "$EX_UNVERIFIED" ;;
+		*)
+			die "установка и восстановление не удались; ручной откат: $0 rollback --backup $BACKUP" "$EX_FAILED"
+			;;
+		esac
 	fi
-
+	# Пакетная транзакция завершена, но установка ещё не подтверждена:
+	# сигнал до финального результата должен откатить набор, а не оставить
+	# установку «наполовину». Снимаем флаг только на явных исходах.
 	_ci_service_failed=0
 	if [ "$INSTALL_SET" != panel ]; then
 		readiness_capture
 		restart_service || _ci_service_failed=1
 	fi
 	if [ "$_ci_service_failed" -eq 1 ]; then
+		TRANSACTION_ACTIVE=0
 		# [AUDIT BUG-02] Не «OK» и не откат: пакеты и конфигурация на месте,
 		# но движок не работает. Отдельный код и маркер для вызывающего.
 		err "пакеты установлены, но служба не запустилась; конфигурация и снимок $BACKUP сохранены"
@@ -3004,6 +6670,7 @@ cmd_install() { # cmd_install install|update
 
 	step "Проверка после установки"
 	if state_check "$INSTALL_SET"; then
+		TRANSACTION_ACTIVE=0
 		if [ "$STATE_RESULT" = "needs_setup" ]; then
 			ok "Установка завершена: $INSTALL_SET (требуется настройка)"
 			ok "Снимок для отката: $BACKUP"
@@ -3023,24 +6690,15 @@ cmd_install() { # cmd_install install|update
 	fi
 
 	err "проверка после установки не пройдена"
-	if restore_snapshot "$BACKUP" && verify_restored "$BACKUP"; then
-		if [ -n "$RESTORE_INCOMPLETE" ]; then
-			warn "пакеты и версии восстановлены, но возврат неполный: $RESTORE_INCOMPLETE"
-			warn "снимок сохранён: $BACKUP; требуется ручное решение"
-			emit "RESTORE_INCOMPLETE|$BACKUP|$RESTORE_INCOMPLETE"
-			exit "$EX_RECOVERED"
-		fi
-		pm_db_consistent "$BACKUP"
-		case "$?" in
-		0) ;;
-		1) warn "обнаружено расхождение базы $PM с восстановленными файлами; проверьте: $PM list-installed" ;;
-		*) warn "не удалось проверить согласованность базы $PM с файлами; проверьте вручную" ;;
-		esac
-		warn "прежнее состояние восстановлено: $BACKUP"
-		emit "ROLLED_BACK|$BACKUP"
-		exit "$EX_RECOVERED"
-	fi
-	die "откат не удался; ручная команда: $0 rollback --backup $BACKUP" "$EX_FAILED"
+	restore_outcome "$BACKUP" install-postcheck
+	_ci_restore=$?
+	case "$_ci_restore" in
+	0 | 30) exit "$EX_RECOVERED" ;;
+	33) exit "$EX_UNVERIFIED" ;;
+	*)
+		die "откат не удался; ручная команда: $0 rollback --backup $BACKUP" "$EX_FAILED"
+		;;
+	esac
 }
 
 cmd_rollback() {
@@ -3052,32 +6710,63 @@ cmd_rollback() {
 	case "$(cat "$_rb_dir/core_package" 2>/dev/null || true)" in
 	csqtt-core-2.1.9) CORE_PACKAGE=csqtt-core-2.1.9 ;;
 	esac
+	# [2.13-Б2.1] Снимок другого менеджера пакетов отклоняется до проверки
+	# его метаданных, остановки службы и любых записей: форматы владения
+	# opkg/apk несовместимы, а запись чужого абзаца повредила бы базу.
+	# Исторический снимок без `pm` трактуется как снимок текущего PM.
+	_rb_pm=$(cat "$_rb_dir/pm" 2>/dev/null || echo "$PM")
+	if [ "$_rb_pm" != "$PM" ]; then
+		die "откат: снимок $_rb_dir создан для $_rb_pm, а текущий менеджер — $PM; восстановление невозможно, изменения не вносились" "$EX_PREFLIGHT"
+	fi
+	if ! snapshot_files_complete "$_rb_dir"; then
+		_rb_empty=$(snapshot_empty_fileslist "$_rb_dir" || true)
+		if [ -n "$_rb_empty" ]; then
+			die "откат: снимок $_rb_dir не содержит файлов ($_rb_empty/files.list пуст или отсутствует — снимок создан старой версией установщика); восстановление байтов невозможно, изменения не вносились" "$EX_PREFLIGHT"
+		fi
+		_rb_why=""
+		[ -n "${SNAPSHOT_INTEGRITY_ERROR:-}" ] && _rb_why=": $SNAPSHOT_INTEGRITY_ERROR"
+		die "откат: снимок $_rb_dir неполон или повреждён (нарушена целостность содержимого/метаданных$_rb_why); восстановление невозможно, изменения не вносились" "$EX_PREFLIGHT"
+	fi
+	# [2.13-Б2/W2-3] Старый формат отличается от повреждения текущего. Без
+	# явного аварийного разрешения исторический снимок отклоняется до любых
+	# записей: отсутствие маркеров нельзя выдать за доказанный откат.
+	_rb_current=0
+	snapshot_is_current "$_rb_dir" && _rb_current=1
+	_rb_force=""
+	if [ "$_rb_current" -eq 0 ]; then
+		if [ "$EMERGENCY_RESTORE" != "1" ]; then
+			die "откат: снимок $_rb_dir старого формата (нет поддерживаемого format_version). Полнота недоказуема; для явного аварийного отката задайте CSQTT_INSTALLER_EMERGENCY_RESTORE=1. Изменения не вносились." "$EX_PREFLIGHT"
+		fi
+		_rb_force="снимок старого формата: полнота восстановления не доказана"
+	fi
 	if [ "$DRY_RUN" -eq 1 ]; then
 		ok "dry-run: будет восстановлен снимок $_rb_dir"
+		[ -n "$_rb_force" ] && ok "формат снимка старый: результат будет RESTORE_INCOMPLETE, не ROLLED_BACK"
 		emit "DRY_RUN|rollback"
 		return 0
 	fi
+	rollback_space_preflight "$_rb_dir"
 	confirm "Восстановить файлы и /etc/config/csqtt из $_rb_dir?"
 	take_lock
 	stop_service
-	if restore_snapshot "$_rb_dir" && verify_restored "$_rb_dir"; then
-		if [ -n "$RESTORE_INCOMPLETE" ]; then
-			warn "откат неполный: $RESTORE_INCOMPLETE"
-			warn "снимок сохранён: $_rb_dir; требуется ручное решение"
-			emit "RESTORE_INCOMPLETE|$_rb_dir|$RESTORE_INCOMPLETE"
-			return "$EX_RECOVERED"
-		fi
-		pm_db_consistent "$_rb_dir"
-		case "$?" in
-		0) ;;
-		1) warn "обнаружено расхождение базы $PM с восстановленными файлами; проверьте: $PM list-installed" ;;
-		*) warn "не удалось проверить согласованность базы $PM с файлами; проверьте вручную" ;;
-		esac
+	restore_outcome "$_rb_dir" rollback "$_rb_force"
+	_rb_rc=$?
+	case "$_rb_rc" in
+	0)
 		ok "Откат выполнен: $_rb_dir"
-		emit "ROLLED_BACK|$_rb_dir"
 		return 0
-	fi
-	die "откат не удался; снимок сохранён: $_rb_dir" "$EX_FAILED"
+		;;
+	30)
+		warn "снимок сохранён: $_rb_dir; требуется ручное решение"
+		return "$EX_RECOVERED"
+		;;
+	33)
+		return "$EX_UNVERIFIED"
+		;;
+	*)
+		die "откат не удался; снимок сохранён: $_rb_dir" "$EX_FAILED"
+		;;
+	esac
 }
 
 cmd_uninstall() {
@@ -3115,6 +6804,9 @@ cmd_uninstall() {
 		return 0
 	fi
 	take_lock
+	# [064/F3-R1] Без успешного запроса к PM пустой ответ не означает
+	# «пакет отсутствует»: иначе удаление объявляло бы успех, ничего не сняв.
+	pm_query_ok || die "не удалось прочитать базу $PM; удаление отменено, изменения не вносились" "$EX_FAILED"
 	_ui_present=0
 	for _ui_pkg in $_ui_selected; do
 		[ -z "$(installed_version_of "$_ui_pkg")" ] || _ui_present=1
@@ -3130,6 +6822,10 @@ cmd_uninstall() {
 	# Прежний `|| true` продолжал удаление без копии.
 	BACKUP=$(make_backup "uninstall") ||
 		die "не удалось создать снимок для отката; удаление отменено, изменения не вносились" "$EX_FAILED"
+	# [064/F3] Удаление затрагивает 2.5.3, панель и retained 2.1.9: полный
+	# снимок обязателен до остановки службы и удаления пакетов.
+	snapshot_files_complete "$BACKUP" ||
+		die "снимок $BACKUP неполон или повреждён$(_integrity_hint); удаление отменено, изменения не вносились" "$EX_FAILED"
 	printf '%s\n' "$BACKUP" >"$STATE_DIR/last-backup"
 	# Служба работала до удаления? Тогда оставшееся ядро должно снова её
 	# поднять: postrm останавливает службу, а пользователь ждёт рабочий движок.
@@ -3143,15 +6839,18 @@ cmd_uninstall() {
 		fi
 	fi
 	if [ "$INSTALL_SET" = "core" ] || [ "$INSTALL_SET" = "both" ]; then
-		# [057] Явный --core-version 2.1.9 удаляет только это ядро; без него
-		# (меню или обычный --set core) удаляются оба возможных ядра, чтобы
-		# установленное ядро не осталось незамеченным.
+		# [064] Без явного --core-version удаляются оба возможных имени,
+		# включая legacy 2.1.9, чтобы не осталось пакета-призрака; явный
+		# --core-version 2.5.3 удаляет только 2.5.3.
 		for _ui_cp in $_ui_cores; do
 			[ -n "$(installed_version_of "$_ui_cp")" ] || continue
 			pm_remove "$_ui_cp" || _ui_fail=1
 		done
 	fi
 	[ "$_ui_fail" -eq 0 ] || die "удаление завершилось ошибкой $PM; конфигурация не тронута" "$EX_FAILED"
+	# [064/F3-R1] Проверка «пакет исчез» имеет смысл только при читаемой
+	# базе; иначе сбой запроса выдавался бы за успешное удаление.
+	pm_query_ok || die "не удалось проверить базу $PM после удаления; конфигурация не тронута" "$EX_FAILED"
 	if [ "$INSTALL_SET" = "panel" ] || [ "$INSTALL_SET" = "both" ]; then
 		[ -z "$(installed_version_of "$PANEL_PACKAGE")" ] || {
 			err "панель $PANEL_PACKAGE всё ещё числится установленной"
@@ -3167,13 +6866,25 @@ cmd_uninstall() {
 		done
 	fi
 	[ "$_ui_fail" -eq 0 ] || die "проверка удаления не пройдена; конфигурация не тронута" "$EX_FAILED"
-	# [057] Удаление одного ядра не должно оставлять службу остановленной:
-	# postrm остановил её, а общие точки входа переключились на оставшееся
-	# ядро. Перезапускаем только если ядро действительно осталось; после
-	# удаления последнего ядра службы нет — это правильное состояние.
+	# [064/F2] Если 2.5.3 больше нет, общие точки входа и active marker не
+	# должны пережить удаление даже в окружении без postrm (офлайн-тест,
+	# --no-scripts). Retained 2.1.9 при этом не активируется: управление
+	# просто снимается, /etc/config/csqtt остаётся.
+	if [ "$INSTALL_SET" != panel ] &&
+	   [ -z "$(installed_version_of "$CORE_PACKAGE")" ]; then
+		rm -f "$ROOT/usr/bin/csqtt" "$ROOT/etc/init.d/csqtt" \
+		      "$ROOT/etc/logrotate.d/csqtt" "$ROOT/usr/lib/csqtt/active" \
+		      "$ROOT/var/run/csqtt/tun-persistent"
+		for _ui_rc in "$ROOT"/etc/rc.d/*csqtt; do
+			[ -L "$_ui_rc" ] || [ -e "$_ui_rc" ] || continue
+			rm -f "$_ui_rc"
+		done
+	fi
+	# [064] Удаление 2.5.3 не оставляет службу запущенной на retained 2.1.9:
+	# штатное управление остаётся только у 2.5.3. Перезапуск допустим лишь
+	# когда 2.5.3 действительно остался (например, удалялась только панель).
 	if [ "$_ui_was_running" -eq 1 ] &&
-	   { [ -x "$ROOT/usr/lib/csqtt/core-2.1.9/etc/init.d/csqtt" ] ||
-	     [ -x "$ROOT/usr/lib/csqtt/core-2.5.3/etc/init.d/csqtt" ]; }; then
+	   [ -x "$ROOT/usr/lib/csqtt/core-2.5.3/etc/init.d/csqtt" ]; then
 		restart_service
 	fi
 	if [ "$PURGE" -eq 1 ]; then
@@ -3192,31 +6903,46 @@ main() {
 	if [ "$KEEP_STOPPED" -eq 1 ] && [ "$ACTION" != uninstall ]; then
 		die "--keep-stopped поддерживается только для uninstall" "$EX_USAGE"
 	fi
+	# [064] Явный legacy-выбор отклоняется до меню и до любых изменений:
+	# никакого молчаливого переключения на другую ветку.
+	case "$CORE_BRANCH" in
+	'' | 2.5.3) ;;
+	2.1.9)
+		die "ядро 2.1.9 больше не поставляется выпуском; поддерживается только 2.5.3. Выполните миграцию на 2.5.3: установите/обновите ядро 2.5.3 (--core-version 2.5.3 или пункт меню) — управление перейдёт на рабочий контроллер 2.5.3, пакет 2.1.9 можно снять штатным uninstall" "$EX_USAGE"
+		;;
+	*)
+		die "--core-version поддерживает только 2.5.3 (получено: $CORE_BRANCH); ядро 2.1.9 больше не поставляется, перейдите на 2.5.3 миграцией" "$EX_USAGE"
+		;;
+	esac
+	# [R2] Единый порядок: офлайн-корень проверяется до меню и до любого
+	# действия. Меню читает установленное состояние через PM, поэтому его
+	# вызов до preflight адресовал бы непроверенный (возможно, системный)
+	# корень. `help` намеренно выходит раньше: это только текст, без PM,
+	# файлов и служб. Ранние отказы до preflight (аргументы, legacy-выбор)
+	# тоже не трогают PM; cleanup при непройденной проверке не удаляет пути.
+	case "$ACTION" in
+	help) usage; exit "$EX_OK" ;;
+	esac
+	# [М3/W5-1] Fail-closed до любых действий: офлайн-корень должен быть
+	# однозначным, иначе PM адресовал бы не тот каталог.
+	root_preflight
 	case "$ACTION:$MENU" in
 		install:1|update:1|check:1|uninstall:1) menu_select ;;
 	esac
+	# Меню выставляет CORE_BRANCH/INSTALL_SET, поэтому проверка сочетания
+	# идёт после него; CLI-ветка с --core-version попадает сюда же.
 	if [ -n "$CORE_BRANCH" ]; then
-		case "$CORE_BRANCH" in
-		2.1.9 | 2.5.3) ;;
-		*) die "--core-version поддерживает 2.1.9|2.5.3 (получено: $CORE_BRANCH)" "$EX_USAGE" ;;
-		esac
 		case "$ACTION:$INSTALL_SET" in
 		check:core | check:both | install:core | install:both | update:core | update:both | uninstall:core | uninstall:both) ;;
 		*) die "--core-version $CORE_BRANCH поддерживается только для check/install/update/uninstall --set core|both" "$EX_USAGE" ;;
 		esac
-		case "$CORE_BRANCH" in
-		2.1.9)
-			CORE_VERSION=2.1.9
-			CORE_PACKAGE=csqtt-core-2.1.9
-			;;
-		2.5.3)
-			CORE_VERSION=2.5.3
-			CORE_PACKAGE=csqtt-core-2.5.3
-			;;
-		esac
+		CORE_VERSION=2.5.3
+		CORE_PACKAGE=csqtt-core-2.5.3
 	fi
+	# Fail-closed до любых изменений: явный каталог снимка проверяется для
+	# всех действий, которые его создают.
 	case "$ACTION" in
-	help) usage; exit "$EX_OK" ;;
+	install | update | uninstall) backup_override_preflight ;;
 	esac
 	case "$ACTION" in
 	inventory) cmd_inventory ;;

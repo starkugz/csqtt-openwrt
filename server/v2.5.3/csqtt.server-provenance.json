@@ -1,0 +1,68 @@
+{
+  "schema": "csqtt.server-asset-provenance.v3",
+  "marker": "CSQTT_RUST_SERVER_PRODUCTION_V1",
+  "producer": "rust-server/build_linux.sh",
+  "runtime": "rust",
+  "build_kind": "release",
+  "source_commit": "aa3c21fc4c624ad25f89ee6162001bf9c6f5c8d2",
+  "head_commit": "aa3c21fc4c624ad25f89ee6162001bf9c6f5c8d2",
+  "source_dirty": false,
+  "toolchain": {
+    "channel": "1.98.1",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+    "zig": "0.15.2",
+    "cargo_zigbuild": "cargo-zigbuild 0.24.1"
+  },
+  "features": "default",
+  "package": {
+    "name": "csqtt",
+    "version": "2.5.3"
+  },
+  "build_input_sha256": "1a08ce1e9dda8b220f4d3aff8d37813e9caed0bbb3f9878c05f8f4f8f4ec5e00",
+  "cargo_toml_sha256": "b1f091a512e508ecaec87073002fceb81fbf4fbcfcbe71f36bfe26492637a143",
+  "cargo_lock_sha256": "70bae8ab1340742e68838fa7a923abe382511e46f1debb4ad75349fd4892e482",
+  "manifest": {
+    "file": "rust-server/dist/MANIFEST.txt",
+    "sha256": "1d9cb8a6e5c450125cb42a15c15856f1c1d688573f5934725a9fb31dd870311b"
+  },
+  "artifacts": [
+    {
+      "asset": "csqtt-linux-amd64",
+      "target": "x86_64-unknown-linux-musl",
+      "elf_class": 2,
+      "elf_data": 1,
+      "elf_machine": 62,
+      "elf_type": 2,
+      "elf_flags": 0,
+      "hard_float": false,
+      "size": 11273992,
+      "sha256": "3755edd3d7c7da86777ee3e43d9be82f73640e932ef273f0c98186ff7ddc536e"
+    },
+    {
+      "asset": "csqtt-linux-arm64",
+      "target": "aarch64-unknown-linux-musl",
+      "elf_class": 2,
+      "elf_data": 1,
+      "elf_machine": 183,
+      "elf_type": 2,
+      "elf_flags": 0,
+      "hard_float": false,
+      "size": 9569736,
+      "sha256": "332097b256c8b6305d7689638b906b83aea82908501cb15e31d724ee275a7bb5"
+    },
+    {
+      "asset": "csqtt-linux-armv7",
+      "target": "armv7-unknown-linux-musleabihf",
+      "elf_class": 1,
+      "elf_data": 1,
+      "elf_machine": 40,
+      "elf_type": 2,
+      "elf_flags": 83887104,
+      "hard_float": true,
+      "size": 8981772,
+      "sha256": "150a7161223475d02f0a2e133b6cd3bf2b0a9fb478fc5d654e4b0e14add11c2c"
+    }
+  ],
+  "generated_at_utc": "2026-12-18T10:47:55Z"
+}

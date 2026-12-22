@@ -1,8 +1,21 @@
-# Источник пакетов CSQTT. При необходимости скопируйте в
-# /etc/csqtt-installer-release.conf или передайте путь через --release-conf.
-# Пустой тег выбирает последний опубликованный выпуск через GitHub API.
-# Для закрепления выпуска задайте CSQTT_RELEASE_TAG=v2.5.3.
-# Значения окружения сохраняются.
+# SPDX-FileCopyrightText: 2026 amurcanov
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#
+# Единая конфигурация выпуска для установщика CSQTT.
+# Скопируйте этот файл, например, в /etc/csqtt-installer-release.conf или
+# передайте путь параметром --release-conf, и при необходимости задайте точный
+# тег выпуска. Пока тег пуст, установщик/панель берут тег
+# последнего опубликованного выпуска из GitHub API (чтение) и дальше
+# используют только точные URL /releases/download/<тег>/; строка latest как
+# тег не принимается. Без owner/repo (и без тега) — RELEASE_BLOCKED (код 60):
+# URL не выдумывается. CSQTT_RELEASE_DISCOVER=0 запрещает чтение API и
+# требует явный тег.
+#
+# Значения ниже можно переопределить переменными окружения с теми же именами.
+
 CSQTT_RELEASE_OWNER=${CSQTT_RELEASE_OWNER:-starkugz}
 CSQTT_RELEASE_REPO=${CSQTT_RELEASE_REPO:-csqtt-openwrt}
 CSQTT_RELEASE_TAG=${CSQTT_RELEASE_TAG:-}
+
+# Явное зеркало или локальный стенд вместо GitHub Releases (необязательно).
+# CSQTT_RELEASE_BASE_URL=http://127.0.0.1:8080
